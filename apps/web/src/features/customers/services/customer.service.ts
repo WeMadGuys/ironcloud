@@ -163,9 +163,23 @@ export const fetchCustomers = async (
 
 export const fetchCustomerById = async (customerId: string) => {
   const supabase = getSupabase();
-  const [profile, wallet, orders, addresses, subscriptions, ratings, tickets] = await Promise.all([
+  const walletRow = await supabase
+    .from('wallets')
+    .select('*')
+    .eq('customer_id', customerId)
+    .maybeSingle();
+
+  const transactions = walletRow.data
+    ? await supabase
+        .from('wallet_transactions')
+        .select('id, type, amount, description, created_at, razorpay_payment_id')
+        .eq('wallet_id', walletRow.data.id)
+        .order('created_at', { ascending: false })
+        .limit(20)
+    : { data: [] };
+
+  const [profile, orders, addresses, subscriptions, ratings, tickets] = await Promise.all([
     supabase.from('profiles').select('*').eq('id', customerId).single(),
-    supabase.from('wallets').select('*, wallet_transactions(*)').eq('customer_id', customerId).single(),
     supabase.from('orders').select('id, order_number, status, total_amount, created_at').eq('customer_id', customerId).order('created_at', { ascending: false }).limit(20),
     supabase.from('addresses').select('*, communities(name)').eq('customer_id', customerId),
     supabase.from('subscriptions').select('*').eq('customer_id', customerId),
@@ -175,7 +189,9 @@ export const fetchCustomerById = async (customerId: string) => {
 
   return {
     profile: profile.data,
-    wallet: wallet.data,
+    wallet: walletRow.data
+      ? { ...walletRow.data, wallet_transactions: transactions.data ?? [] }
+      : null,
     orders: orders.data ?? [],
     addresses: addresses.data ?? [],
     subscriptions: subscriptions.data ?? [],

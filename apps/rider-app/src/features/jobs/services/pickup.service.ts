@@ -4,8 +4,11 @@ import { supabase } from '../../../lib/supabase';
 import {
   normalizeGarmentCategory,
   normalizeServiceLine,
+  parseGarmentExtraDetails,
   pickBestUnitPrices,
+  pieceUnitPrice,
   assertServiceQuantities,
+  type GarmentExtraDetails,
   type PricingRuleCandidate,
   type PricingScope,
 } from '@ironcloud/db';
@@ -19,6 +22,7 @@ export type GarmentCatalogItem = {
   unit: string;
   unitPrice: number;
   estimatedDays: number | null;
+  extraDetailsEnabled: boolean;
   garmentCategory: string;
   serviceLine: string;
 };
@@ -26,6 +30,7 @@ export type GarmentCatalogItem = {
 export type PickupLineItem = {
   serviceId: string;
   quantity: number;
+  extraDetails?: GarmentExtraDetails | null;
 };
 
 type EstimatedGarment = {
@@ -246,8 +251,17 @@ export async function getGarmentCatalog(opts: {
     (supabase.from('pricing_rules') as ReturnType<typeof supabase.from>);
 
   let { data: rules, error: rulesError } = await rulesQuery().select(
-    'service_id, base_price, discount_price, estimated_days, scope, city, community_id, user_id, effective_from',
+    'service_id, base_price, discount_price, estimated_days, extra_details_enabled, scope, city, community_id, user_id, effective_from',
   );
+
+  if (rulesError && /extra_details_enabled/i.test(rulesError.message ?? '')) {
+    console.warn('[Pickup] extra_details_enabled unavailable:', rulesError.message);
+    const fallback = await rulesQuery().select(
+      'service_id, base_price, discount_price, estimated_days, scope, city, community_id, user_id, effective_from',
+    );
+    rules = fallback.data;
+    rulesError = fallback.error;
+  }
 
   if (rulesError && /estimated_days/i.test(rulesError.message ?? '')) {
     console.warn('[Pickup] estimated_days unavailable:', rulesError.message);
@@ -303,6 +317,7 @@ export async function getGarmentCatalog(opts: {
       unit: service.unit?.trim() || 'piece',
       unitPrice: priceMap.get(service.id)?.unitPrice ?? 0,
       estimatedDays: priceMap.get(service.id)?.estimatedDays ?? null,
+      extraDetailsEnabled: priceMap.get(service.id)?.extraDetailsEnabled ?? false,
       garmentCategory: normalizeGarmentCategory(service.garment_category),
       serviceLine: normalizeServiceLine(service.category),
     }))
@@ -356,26 +371,51 @@ export async function getOrderEstimatePrefill(orderId: string): Promise<{
 /** Prefill from confirmed order_items (after collect / edit). */
 export async function getOrderItemsPrefill(orderId: string): Promise<{
   counts: Record<string, number>;
+  pieces: Record<string, GarmentExtraDetails[]>;
   hasItems: boolean;
 }> {
-  const { data, error } = await (supabase
-    .from('order_items') as ReturnType<typeof supabase.from>)
-    .select('service_id, quantity')
+  const itemsQuery = () =>
+    (supabase.from('order_items') as ReturnType<typeof supabase.from>);
+
+  let { data, error } = await itemsQuery()
+    .select('service_id, quantity, extra_details')
     .eq('order_id', orderId);
+
+  if (error && /extra_details/i.test(error.message ?? '')) {
+    console.warn('[Pickup] extra_details unavailable:', error.message);
+    const fallback = await itemsQuery()
+      .select('service_id, quantity')
+      .eq('order_id', orderId);
+    data = fallback.data;
+    error = fallback.error;
+  }
 
   if (error || !data) {
     if (error) console.warn('[Pickup] items prefill:', error.message);
-    return { counts: {}, hasItems: false };
+    return { counts: {}, pieces: {}, hasItems: false };
   }
 
   const counts: Record<string, number> = {};
-  for (const row of data as { service_id: string; quantity: number }[]) {
-    if (row.service_id && row.quantity > 0) {
-      counts[row.service_id] = row.quantity;
+  const pieces: Record<string, GarmentExtraDetails[]> = {};
+  for (const row of data as {
+    service_id: string;
+    quantity: number;
+    extra_details?: unknown;
+  }[]) {
+    if (!row.service_id || row.quantity <= 0) continue;
+    const details = parseGarmentExtraDetails(row.extra_details);
+    if (details) {
+      const list = pieces[row.service_id] ?? [];
+      const copies = Math.max(1, Math.floor(Number(row.quantity) || 1));
+      for (let index = 0; index < copies; index += 1) list.push(details);
+      pieces[row.service_id] = list;
+      continue;
     }
+    counts[row.service_id] = (counts[row.service_id] || 0) + row.quantity;
   }
 
-  return { counts, hasItems: Object.keys(counts).length > 0 };
+  const hasItems = Object.keys(counts).length > 0 || Object.keys(pieces).length > 0;
+  return { counts, pieces, hasItems };
 }
 
 export async function getOrderPickupDetails(orderId: string): Promise<{
@@ -436,6 +476,7 @@ async function buildPickupLineItems(
     service_id: string;
     quantity: number;
     unit_price: number;
+    extra_details: GarmentExtraDetails | null;
   }[];
   nameByService: Record<string, string>;
 }> {
@@ -449,24 +490,56 @@ async function buildPickupLineItems(
   const priceByService = Object.fromEntries(catalog.map((c) => [c.serviceId, c.unitPrice]));
   const nameByService = Object.fromEntries(catalog.map((c) => [c.serviceId, c.name]));
 
-  const lineItems = items
-    .filter((item) => item.quantity > 0 && (priceByService[item.serviceId] ?? 0) > 0)
-    .map((item) => ({
+  const lineItems: {
+    order_id: string;
+    service_id: string;
+    quantity: number;
+    unit_price: number;
+    extra_details: GarmentExtraDetails | null;
+  }[] = [];
+
+  for (const item of items) {
+    const catalogPrice = priceByService[item.serviceId] ?? 0;
+    if (item.quantity <= 0 || catalogPrice <= 0) continue;
+    if (item.extraDetails) {
+      const copies = Math.max(1, Math.floor(item.quantity));
+      for (let index = 0; index < copies; index += 1) {
+        lineItems.push({
+          order_id: orderId,
+          service_id: item.serviceId,
+          quantity: 1,
+          unit_price: pieceUnitPrice(catalogPrice, item.extraDetails),
+          extra_details: item.extraDetails,
+        });
+      }
+      continue;
+    }
+    lineItems.push({
       order_id: orderId,
       service_id: item.serviceId,
       quantity: item.quantity,
-      unit_price: priceByService[item.serviceId],
-    }));
+      unit_price: catalogPrice,
+      extra_details: null,
+    });
+  }
 
   if (lineItems.length === 0) {
     throw new Error('Add at least one garment');
   }
 
+  const quantityByService = new Map<string, number>();
+  for (const item of lineItems) {
+    quantityByService.set(
+      item.service_id,
+      (quantityByService.get(item.service_id) ?? 0) + item.quantity,
+    );
+  }
+
   assertServiceQuantities(
-    lineItems.map((item) => ({
-      quantity: item.quantity,
-      name: catalogById[item.service_id]?.name,
-      unit: catalogById[item.service_id]?.unit,
+    [...quantityByService].map(([serviceId, quantity]) => ({
+      quantity,
+      name: catalogById[serviceId]?.name,
+      unit: catalogById[serviceId]?.unit,
     })),
   );
 
@@ -478,6 +551,26 @@ async function buildPickupLineItems(
   return { subtotal, lineItems, nameByService };
 }
 
+function summedServiceLines(
+  lineItems: { service_id: string; quantity: number }[],
+  nameByService: Record<string, string>,
+): { serviceId: string; name: string; quantity: number }[] {
+  const map = new Map<string, { serviceId: string; name: string; quantity: number }>();
+  for (const item of lineItems) {
+    const current = map.get(item.service_id);
+    if (current) {
+      current.quantity += item.quantity;
+      continue;
+    }
+    map.set(item.service_id, {
+      serviceId: item.service_id,
+      name: nameByService[item.service_id] || 'Garment',
+      quantity: item.quantity,
+    });
+  }
+  return [...map.values()];
+}
+
 async function writeOrderItems(
   orderId: string,
   lineItems: {
@@ -485,15 +578,27 @@ async function writeOrderItems(
     service_id: string;
     quantity: number;
     unit_price: number;
+    extra_details: GarmentExtraDetails | null;
   }[],
 ): Promise<void> {
   await (supabase.from('order_items') as ReturnType<typeof supabase.from>)
     .delete()
     .eq('order_id', orderId);
 
+  const rows = lineItems.map((item) => {
+    const row = {
+      order_id: item.order_id,
+      service_id: item.service_id,
+      quantity: item.quantity,
+      unit_price: item.unit_price,
+    };
+    if (!item.extra_details) return row;
+    return { ...row, extra_details: item.extra_details };
+  });
+
   const { error: itemsError } = await (supabase
     .from('order_items') as ReturnType<typeof supabase.from>)
-    .insert(lineItems);
+    .insert(rows);
 
   if (itemsError) throw new Error(itemsError.message);
 }
@@ -645,11 +750,7 @@ export async function confirmPickup(
     estimatedAmount,
     finalAmount: subtotal,
     estimatedGarments,
-    finalLines: lineItems.map((item) => ({
-      serviceId: item.service_id,
-      name: nameByService[item.service_id] || 'Garment',
-      quantity: item.quantity,
-    })),
+    finalLines: summedServiceLines(lineItems, nameByService),
   });
 
   await (supabase.from('order_events') as ReturnType<typeof supabase.from>).insert({
@@ -755,8 +856,8 @@ export async function updatePickupItems(
   if (orderError) throw new Error(orderError.message);
 
   const garmentCount = lineItems.reduce((s, l) => s + l.quantity, 0);
-  const lines = lineItems
-    .map((item) => `${item.quantity}× ${nameByService[item.service_id] || 'Garment'}`)
+  const lines = summedServiceLines(lineItems, nameByService)
+    .map((item) => `${item.quantity}× ${item.name}`)
     .join(', ');
 
   await (supabase.from('order_events') as ReturnType<typeof supabase.from>).insert({

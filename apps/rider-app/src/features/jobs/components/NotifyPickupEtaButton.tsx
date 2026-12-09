@@ -4,20 +4,26 @@ import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet } from 'react
 
 import { colors, radius } from '@ironcloud/ui';
 
+import { notifyCustomerDeliveryEta } from '../services/delivery-eta.service';
 import { notifyCustomerPickupEta } from '../services/pickup-eta.service';
 
 type Props = {
   orderId: string;
+  jobType?: 'pickup' | 'delivery';
 };
 
-export function NotifyPickupEtaButton({ orderId }: Props) {
+export function NotifyPickupEtaButton({ orderId, jobType = 'pickup' }: Props) {
   const [sending, setSending] = useState(false);
 
   const send = async () => {
     if (sending) return;
     setSending(true);
     try {
-      await notifyCustomerPickupEta(orderId);
+      if (jobType === 'delivery') {
+        await notifyCustomerDeliveryEta(orderId);
+      } else {
+        await notifyCustomerPickupEta(orderId);
+      }
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Could not send the notification.';
@@ -37,7 +43,11 @@ export function NotifyPickupEtaButton({ orderId }: Props) {
       disabled={sending}
       hitSlop={8}
       accessibilityRole="button"
-      accessibilityLabel="Tell the customer you are on the way"
+      accessibilityLabel={
+        jobType === 'delivery'
+          ? 'Tell the customer you are on the way to deliver'
+          : 'Tell the customer you are on the way'
+      }
       onPress={() => void send()}
     >
       {sending ? (

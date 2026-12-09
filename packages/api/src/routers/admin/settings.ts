@@ -76,6 +76,7 @@ const pricingServiceObject = z.object({
   basePrice: z.number().positive(),
   discountPrice: z.number().nullable().optional(),
   estimatedDays: z.number().int().min(1).max(60).nullable().optional(),
+  extraDetailsEnabled: z.boolean().optional(),
   expressMultiplier: z.number().positive().optional(),
 });
 
@@ -432,6 +433,7 @@ export const settingsRouter = router({
           base_price: input.basePrice,
           discount_price: storedDiscountPrice(input.discountPrice),
           estimated_days: storedEstimatedDays(input.estimatedDays),
+          extra_details_enabled: input.extraDetailsEnabled === true,
           express_multiplier: input.expressMultiplier ?? 1.5,
           ...audienceColumns(input),
         })
@@ -455,6 +457,7 @@ export const settingsRouter = router({
           scope: input.scope,
           discountPrice: storedDiscountPrice(input.discountPrice),
           estimatedDays: storedEstimatedDays(input.estimatedDays),
+          extraDetailsEnabled: input.extraDetailsEnabled === true,
         },
       });
 
@@ -473,6 +476,7 @@ export const settingsRouter = router({
           base_price: input.basePrice,
           discount_price: storedDiscountPrice(input.discountPrice),
           estimated_days: storedEstimatedDays(input.estimatedDays),
+          extra_details_enabled: input.extraDetailsEnabled === true,
           ...(input.expressMultiplier !== undefined
             ? { express_multiplier: input.expressMultiplier }
             : {}),
@@ -497,6 +501,7 @@ export const settingsRouter = router({
           scope: input.scope,
           discountPrice: storedDiscountPrice(input.discountPrice),
           estimatedDays: storedEstimatedDays(input.estimatedDays),
+          extraDetailsEnabled: input.extraDetailsEnabled === true,
         },
       });
 

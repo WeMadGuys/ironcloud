@@ -12,7 +12,11 @@ import {
   Text,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+  initialWindowMetrics,
+  SafeAreaProvider,
+  SafeAreaView,
+} from 'react-native-safe-area-context';
 
 import { colors, radius, spacing, typographyScale } from '@ironcloud/ui';
 
@@ -316,10 +320,22 @@ export function DeliveryPaymentSheet({ visible, orderId, onClose, onPaid }: Prop
           : 'Select a way to collect';
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={requestClose}>
-      <SafeAreaView style={styles.safe}>
+    <Modal
+      visible={visible}
+      animationType="slide"
+      statusBarTranslucent
+      onRequestClose={requestClose}
+    >
+      <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+        <SafeAreaView style={styles.safe} edges={['top', 'bottom', 'left', 'right']}>
         <View style={styles.header}>
-          <Pressable style={styles.iconBtn} onPress={requestClose} accessibilityRole="button">
+          <Pressable
+            style={styles.iconBtn}
+            onPress={requestClose}
+            hitSlop={12}
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+          >
             <MaterialCommunityIcons name="arrow-left" size={24} color={colors.icon.primary} />
           </Pressable>
           <Text style={styles.title}>Collect payment</Text>
@@ -327,9 +343,11 @@ export function DeliveryPaymentSheet({ visible, orderId, onClose, onPaid }: Prop
         </View>
 
         {phase === 'loading' ? (
-          <ActivityIndicator style={styles.loader} color={colors.brand.primary} />
+          <View style={styles.fill}>
+            <ActivityIndicator style={styles.loader} color={colors.brand.primary} />
+          </View>
         ) : phase === 'qr' && session ? (
-          <ScrollView contentContainerStyle={styles.body}>
+          <ScrollView style={styles.fill} contentContainerStyle={styles.body}>
             <Text style={styles.due}>Scanner {formatRupee(session.qrAmount)}</Text>
             {session.walletAmount > 0 ? (
               <Text style={styles.hint}>
@@ -352,7 +370,7 @@ export function DeliveryPaymentSheet({ visible, orderId, onClose, onPaid }: Prop
             <Text style={styles.waiting}>Waiting for payment…</Text>
           </ScrollView>
         ) : (
-          <ScrollView contentContainerStyle={styles.body}>
+          <ScrollView style={styles.fill} contentContainerStyle={styles.body}>
             <Text style={styles.due}>Due {formatRupee(total)}</Text>
             <Text style={styles.hint}>
               Both can be used together. The scanner collects only what the wallet does not cover.
@@ -453,13 +471,15 @@ export function DeliveryPaymentSheet({ visible, orderId, onClose, onPaid }: Prop
             </Pressable>
           ) : null}
         </View>
-      </SafeAreaView>
+        </SafeAreaView>
+      </SafeAreaProvider>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.surface.background },
+  fill: { flex: 1 },
   header: {
     flexDirection: 'row',
     alignItems: 'center',

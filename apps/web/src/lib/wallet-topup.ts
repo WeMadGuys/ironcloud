@@ -284,3 +284,53 @@ export async function creditWalletTopUp(params: {
     rechargeTxnId: (rechargeTxn as { id: string }).id,
   };
 }
+
+/** Admin gift, coupon, or other credit. Not a paid recharge, so referrals stay off. */
+export async function creditAdminCashback(params: {
+  admin: AdminClient;
+  customerId: string;
+  amount: number;
+  description: string;
+}): Promise<{ balance: number; transactionId: string }> {
+  const { admin, customerId, amount, description } = params;
+
+  const { data: wallet, error: walletError } = await admin
+    .from('wallets')
+    .select('id, balance')
+    .eq('customer_id', customerId)
+    .single();
+
+  if (walletError || !wallet) {
+    throw new Error('Wallet not found.');
+  }
+
+  const balance = Math.round((Number((wallet as { balance: number }).balance) + amount) * 100) / 100;
+  const walletId = (wallet as { id: string }).id;
+
+  const { data: txn, error: txnError } = await admin
+    .from('wallet_transactions')
+    .insert({
+      wallet_id: walletId,
+      type: 'cashback',
+      amount,
+      balance_after: balance,
+      description,
+    })
+    .select('id')
+    .single();
+
+  if (txnError || !txn) {
+    throw new Error(txnError?.message || 'Failed to credit wallet.');
+  }
+
+  const { error: updateError } = await admin
+    .from('wallets')
+    .update({ balance, updated_at: new Date().toISOString() })
+    .eq('id', walletId);
+
+  if (updateError) {
+    throw new Error(updateError.message);
+  }
+
+  return { balance, transactionId: (txn as { id: string }).id };
+}

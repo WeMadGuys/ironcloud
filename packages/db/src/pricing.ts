@@ -212,6 +212,7 @@ export type PricingRuleCandidate = {
   base_price: number;
   discount_price?: number | null;
   estimated_days?: number | null;
+  extra_details_enabled?: boolean | null;
   scope: PricingScope;
   city: string | null;
   community_id: string | null;
@@ -226,6 +227,8 @@ export type ResolvedUnitPrice = {
   listPrice: number | null;
   /** Turnaround from the winning rule. Null when the rule does not set one. */
   estimatedDays: number | null;
+  /** Winning rule asks for per-piece age, stains, and express at pickup. */
+  extraDetailsEnabled: boolean;
 };
 
 /** Whole days from 1 to 60. Anything else is treated as unset. */
@@ -241,7 +244,10 @@ export function formatReadyIn(days: number): string {
 }
 
 function quoteFromRule(
-  rule: Pick<PricingRuleCandidate, 'base_price' | 'discount_price' | 'estimated_days'>,
+  rule: Pick<
+    PricingRuleCandidate,
+    'base_price' | 'discount_price' | 'estimated_days' | 'extra_details_enabled'
+  >,
 ): ResolvedUnitPrice {
   const base = Number(rule.base_price);
   const raw = rule.discount_price;
@@ -252,6 +258,7 @@ function quoteFromRule(
     unitPrice: hasDiscount ? discount : base,
     listPrice: hasDiscount ? base : null,
     estimatedDays: normalizeEstimatedDays(rule.estimated_days),
+    extraDetailsEnabled: rule.extra_details_enabled === true,
   };
 }
 

@@ -17,6 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { colors, radius, spacing, typographyScale } from '@ironcloud/ui';
 
 import { FailStopButton } from '../../../../src/features/jobs/components/FailStopButton';
+import { NotifyPickupEtaButton } from '../../../../src/features/jobs/components/NotifyPickupEtaButton';
 import { DeliveryPaymentSheet } from '../../../../src/features/jobs/components/DeliveryPaymentSheet';
 import { BoxDetailsCard } from '../../../../src/features/jobs/components/BoxDetailsCard';
 import { BoxQrScanner } from '../../../../src/features/jobs/components/BoxQrScanner';
@@ -182,11 +183,19 @@ export default function DeliveryScreen() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.header}>
-        <Pressable style={styles.back} onPress={() => router.back()}>
+        <Pressable
+          style={styles.back}
+          onPress={() => router.back()}
+          hitSlop={12}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+        >
           <MaterialCommunityIcons name="arrow-left" size={24} color={colors.icon.primary} />
         </Pressable>
         <Text style={styles.title}>Deliver — Flat {flat}</Text>
-        <View style={styles.back} />
+        <View style={styles.back}>
+          {orderId ? <NotifyPickupEtaButton orderId={orderId} jobType="delivery" /> : null}
+        </View>
       </View>
 
       {loading ? (
@@ -194,6 +203,7 @@ export default function DeliveryScreen() {
       ) : (
         <>
           <ScrollView
+            style={styles.scroll}
             contentContainerStyle={styles.list}
             refreshControl={
               <RefreshControl
@@ -329,6 +339,7 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.md,
     borderBottomWidth: 1,
     borderBottomColor: colors.border.divider,
+    zIndex: 2,
   },
   back: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   title: {
@@ -339,7 +350,8 @@ const styles = StyleSheet.create({
     color: colors.text.heading,
   },
   loader: { marginTop: spacing['2xl'] },
-  list: { padding: spacing.lg, paddingBottom: 160 },
+  scroll: { flex: 1 },
+  list: { padding: spacing.lg, paddingBottom: spacing.lg },
   sectionTitle: {
     fontFamily: fonts.inter.semibold,
     fontSize: 14,
@@ -381,10 +393,6 @@ const styles = StyleSheet.create({
   },
   scanResultWrap: { marginTop: spacing.md },
   footer: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
     padding: spacing.lg,
     backgroundColor: colors.surface.background,
     borderTopWidth: 1,

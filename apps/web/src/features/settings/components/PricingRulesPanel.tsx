@@ -105,6 +105,7 @@ type PricingForm = {
   basePrice: string;
   discountPrice: string;
   estimatedDays: string;
+  extraDetailsEnabled: boolean;
   expressMultiplier: string;
 };
 
@@ -124,6 +125,7 @@ const emptyForm = (): PricingForm => ({
   basePrice: '',
   discountPrice: '',
   estimatedDays: '',
+  extraDetailsEnabled: false,
   expressMultiplier: '1.5',
 });
 
@@ -364,6 +366,7 @@ export const PricingRulesPanel = () => {
         row.estimated_days != null && Number(row.estimated_days) > 0
           ? String(row.estimated_days)
           : '',
+      extraDetailsEnabled: row.extra_details_enabled === true,
       expressMultiplier: String(row.express_multiplier ?? 1.5),
     });
     setModalOpen(true);
@@ -461,6 +464,7 @@ export const PricingRulesPanel = () => {
       basePrice,
       discountPrice,
       estimatedDays,
+      extraDetailsEnabled: form.extraDetailsEnabled,
       expressMultiplier:
         Number.isFinite(expressMultiplier) && expressMultiplier > 0
           ? expressMultiplier
@@ -598,6 +602,7 @@ export const PricingRulesPanel = () => {
         row.base_price != null ? String(row.base_price) : '',
         row.discount_price != null ? String(row.discount_price) : '',
         row.estimated_days != null ? String(row.estimated_days) : '',
+        row.extra_details_enabled ? 'extra details' : '',
         row.express_multiplier != null ? String(row.express_multiplier) : '',
       ]
         .join(' ')
@@ -1028,6 +1033,23 @@ export const PricingRulesPanel = () => {
                 }
               />
             </div>
+          </div>
+
+          <div className={formStyles.field}>
+            <label className={formStyles.checkLabel} htmlFor="pricing-extra-details">
+              <input
+                id="pricing-extra-details"
+                type="checkbox"
+                checked={form.extraDetailsEnabled}
+                onChange={(e) =>
+                  setForm((f) => ({ ...f, extraDetailsEnabled: e.target.checked }))
+                }
+              />
+              Extra details
+            </label>
+            <p className={formStyles.hint}>
+              When on, pickup asks how old the item is, whether it has stains, and express for each piece. Express doubles that piece&apos;s price.
+            </p>
           </div>
         </div>
       </CreateEntityModal>

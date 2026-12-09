@@ -8,6 +8,7 @@ import { ADMIN_ROUTES } from '@/constants/routes';
 import { trpc } from '@/lib/trpc';
 import type { OrderStatus } from '@ironcloud/db';
 import { formatCurrency, formatOrderStatus, formatRelativeTime, getOrderStatusBadge } from '@/utils/format';
+import { formatExtraDetailsSummary, formatServiceDisplayName, parseGarmentExtraDetails } from '@ironcloud/db';
 
 import { fetchOrderById, fetchOrderEvents, fetchOrderRefundContext, fetchDeliveryCollections, type DeliveryCollectionRecord, type OrderRefundRecord } from '../services/orders.service';
 import { OrderRefundCard } from './OrderRefundCard';
@@ -41,6 +42,52 @@ function paymentLabel(method: string | null | undefined): string {
   if (method === 'razorpay_direct') return 'Razorpay';
   if (method === 'split') return 'Split (wallet + scanner)';
   return method || '—';
+}
+
+type CollectedItem = {
+  id: string;
+  name: string;
+  quantity: number;
+  lineTotal: number;
+  extra: string;
+};
+
+function collectedItems(raw: unknown): CollectedItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((row, index) => {
+    if (!row || typeof row !== 'object') return [];
+    const item = row as {
+      id?: unknown;
+      quantity?: unknown;
+      unit_price?: unknown;
+      extra_details?: unknown;
+      services?: unknown;
+    };
+    const service = Array.isArray(item.services) ? item.services[0] : item.services;
+    const serviceRow =
+      service && typeof service === 'object'
+        ? (service as { name?: unknown; category?: unknown })
+        : null;
+    const name =
+      typeof serviceRow?.name === 'string' && serviceRow.name.trim()
+        ? serviceRow.name
+        : 'Item';
+    const category = typeof serviceRow?.category === 'string' ? serviceRow.category : null;
+    const quantity = Number(item.quantity ?? 0);
+    const unitPrice = Number(item.unit_price ?? 0);
+    const safeQty = Number.isFinite(quantity) ? quantity : 0;
+    const safePrice = Number.isFinite(unitPrice) ? unitPrice : 0;
+    const details = parseGarmentExtraDetails(item.extra_details);
+    return [
+      {
+        id: typeof item.id === 'string' ? item.id : `item-${index}`,
+        name: formatServiceDisplayName(name, category),
+        quantity: safeQty,
+        lineTotal: safeQty * safePrice,
+        extra: details ? formatExtraDetailsSummary(details) : '—',
+      },
+    ];
+  });
 }
 
 export const OrderDetailPage = () => {
@@ -98,6 +145,7 @@ export const OrderDetailPage = () => {
   const customer = order.profiles as { full_name: string; phone: string } | null;
   const community = order.communities as { name: string; city: string } | null;
   const address = order.addresses as { flat_number: string; tower: string } | null;
+  const items = collectedItems(order.order_items);
 
   const statusUnchanged = !selectedStatus || selectedStatus === order.status;
   const statusUpdating = updateStatusMutation.isPending;
@@ -146,6 +194,32 @@ export const OrderDetailPage = () => {
             ))}
             {order.special_instructions && <p><strong>Instructions:</strong> {order.special_instructions}</p>}
             {order.admin_notes && <p><strong>Admin Notes:</strong> {order.admin_notes}</p>}
+          </Card>
+
+          <Card title="Items" className={detailStyles.itemsCard}>
+            {items.length === 0 ? (
+              <p>No garments collected yet.</p>
+            ) : (
+              <div className={detailStyles.itemList}>
+                <div className={`${detailStyles.itemRow} ${detailStyles.itemHead}`}>
+                  <span>Item</span>
+                  <span>Qty</span>
+                  <span>Price</span>
+                  <span>Extra details</span>
+                </div>
+                {items.map((item) => (
+                  <div key={item.id} className={detailStyles.itemRow}>
+                    <span className={detailStyles.itemName}>{item.name}</span>
+                    <span>
+                      <span className={detailStyles.qtyLabel}>Qty </span>
+                      {item.quantity}
+                    </span>
+                    <span>{formatCurrency(item.lineTotal)}</span>
+                    <span className={detailStyles.itemExtra}>{item.extra}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </Card>
 
           <OrderRefundCard

@@ -15,6 +15,10 @@ export type JobFilter = 'all' | 'pickup' | 'delivery' | 'pending' | 'completed' 
 export type JobItemSummary = {
   name: string;
   quantity: number;
+  /** Raw service name. Set for confirmed items so the share sheet can group them. */
+  garmentName?: string;
+  serviceLine?: string;
+  garmentCategory?: string;
 };
 
 type EstimatedGarmentRow = {
@@ -36,6 +40,7 @@ export type RiderJobRow = {
     status: string;
     special_instructions: string | null;
     estimated_amount: number | null;
+    total_amount: number | null;
     estimated_garments: EstimatedGarmentRow[] | null;
     customer: {
       full_name: string | null;
@@ -50,7 +55,11 @@ export type RiderJobRow = {
     delivery_slot: { window_start: string; window_end: string } | null;
     order_items: {
       quantity: number;
-      service: { name: string; category?: string | null } | null;
+      service: {
+        name: string;
+        category?: string | null;
+        garment_category?: string | null;
+      } | null;
     }[] | null;
   } | null;
 };
@@ -72,6 +81,10 @@ export type FlatJob = {
   /** Confirmed items, else customer estimate — for list preview */
   itemSummary: JobItemSummary[];
   itemsFromEstimate: boolean;
+  /** Confirmed order total. Zero until pickup is confirmed. */
+  totalAmount: number;
+  /** Customer estimate, used on the list until the confirmed total exists. */
+  estimatedAmount: number | null;
   customerName: string | null;
   customerPhone: string | null;
 };
@@ -112,6 +125,7 @@ const JOB_SELECT = `
     status,
     special_instructions,
     estimated_amount,
+    total_amount,
     estimated_garments,
     customer:customer_id (
       full_name,
@@ -126,7 +140,7 @@ const JOB_SELECT = `
     delivery_slot:delivery_slot_id (window_start, window_end),
     order_items (
       quantity,
-      service:service_id (name, category)
+      service:service_id (name, category, garment_category)
     )
   )
 `;
@@ -190,6 +204,9 @@ function resolveItemSummary(order: NonNullable<RiderJobRow['order']>): {
         item.service?.name || 'Garment',
         item.service?.category,
       ),
+      garmentName: (item.service?.name || 'Garment').trim(),
+      serviceLine: item.service?.category ?? '',
+      garmentCategory: item.service?.garment_category ?? '',
       quantity: item.quantity || 0,
     }));
 
@@ -235,6 +252,9 @@ function mapToFlatJob(job: RiderJobRow): FlatJob | null {
     garmentCount,
     itemSummary,
     itemsFromEstimate,
+    totalAmount: Number(order.total_amount ?? 0),
+    estimatedAmount:
+      order.estimated_amount != null ? Number(order.estimated_amount) : null,
     customerName: order.customer?.full_name?.trim() || null,
     customerPhone: order.customer?.phone?.trim() || null,
   };

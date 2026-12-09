@@ -152,3 +152,62 @@
   font-size: var(--ic-font-size-sm);
 }
 
+.itemsCard {
+  margin-top: var(--ic-spacing-lg);
+  margin-bottom: var(--ic-spacing-lg);
+}
+
+.itemList {
+  display: flex;
+  flex-direction: column;
+}
+
+.itemRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) auto auto minmax(0, 1.8fr);
+  gap: var(--ic-spacing-sm);
+  align-items: start;
+  padding: var(--ic-spacing-sm) 0;
+  border-bottom: 1px solid var(--ic-border-divider);
+}
+
+.itemHead {
+  color: var(--ic-text-secondary);
+  font-size: var(--ic-font-size-sm, 0.875rem);
+  font-weight: 600;
+}
+
+.itemName {
+  font-weight: 600;
+  color: var(--ic-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.itemExtra {
+  color: var(--ic-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.qtyLabel {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  .itemHead {
+    display: none;
+  }
+
+  .itemRow {
+    grid-template-columns: auto 1fr;
+  }
+
+  .itemName,
+  .itemExtra {
+    grid-column: 1 / -1;
+  }
+
+  .qtyLabel {
+    display: inline;
+  }
+}
+

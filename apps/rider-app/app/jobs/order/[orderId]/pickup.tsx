@@ -2,11 +2,14 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import {
   clampServiceQuantity,
   filterCatalogItems,
+  formatExtraDetailsSummary,
   formatReadyIn,
   isWeightService,
   maxQuantityForService,
+  pieceUnitPrice,
   resolveCatalogBrowse,
   type BoxScanResult,
+  type GarmentExtraDetails,
   type OrderBoxRow,
   type ServiceLineId,
 } from '@ironcloud/db';
@@ -30,6 +33,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { colors, radius, spacing, typographyScale } from '@ironcloud/ui';
 
 import { GarmentCatalogFilters } from '../../../../src/features/jobs/components/GarmentCatalogFilters';
+import { ExtraDetailsModal } from '../../../../src/features/jobs/components/ExtraDetailsModal';
 import { BoxDetailsCard } from '../../../../src/features/jobs/components/BoxDetailsCard';
 import { BoxQrScanner } from '../../../../src/features/jobs/components/BoxQrScanner';
 import { OrderBoxesList } from '../../../../src/features/jobs/components/OrderBoxesList';
@@ -82,6 +86,11 @@ export default function PickupScreen() {
   const [step, setStep] = useState<Step>(isEditMode ? 'garments' : 'boxes');
   const [catalog, setCatalog] = useState<GarmentCatalogItem[]>([]);
   const [counts, setCounts] = useState<Record<string, number>>({});
+  const [pieces, setPieces] = useState<Record<string, GarmentExtraDetails[]>>({});
+  const [detailPrompt, setDetailPrompt] = useState<{
+    serviceId: string;
+    index: number | null;
+  } | null>(null);
   const [fromCustomerEstimate, setFromCustomerEstimate] = useState(false);
   const [fromConfirmedItems, setFromConfirmedItems] = useState(false);
   const [estimatedAmount, setEstimatedAmount] = useState<number | null>(null);
@@ -136,13 +145,26 @@ export default function PickupScreen() {
           ? itemsPrefill.counts
           : estimatePrefill.counts;
 
+        const nextPieces: Record<string, GarmentExtraDetails[]> = {};
+        const nextCounts: Record<string, number> = {};
+        for (const item of items) {
+          if (item.extraDetailsEnabled) {
+            nextPieces[item.serviceId] = preferConfirmed
+              ? itemsPrefill.pieces[item.serviceId] ?? []
+              : [];
+            nextCounts[item.serviceId] = preferConfirmed
+              ? itemsPrefill.counts[item.serviceId] || 0
+              : 0;
+          } else {
+            nextPieces[item.serviceId] = [];
+            nextCounts[item.serviceId] = sourceCounts[item.serviceId] || 0;
+          }
+        }
+
         setCatalog(items);
         setCategoryOrder(categoryNames);
-        setCounts(
-          Object.fromEntries(
-            items.map((item) => [item.serviceId, sourceCounts[item.serviceId] || 0]),
-          ),
-        );
+        setPieces(nextPieces);
+        setCounts(nextCounts);
         setFromConfirmedItems(preferConfirmed && itemsPrefill.hasItems);
         setFromCustomerEstimate(!preferConfirmed && estimatePrefill.hasEstimate);
         setEstimatedAmount(estimatePrefill.estimatedAmount ?? details.estimatedAmount);
@@ -206,32 +228,73 @@ export default function PickupScreen() {
     });
   }, [browse.garmentCategory, browse.serviceLine, catalog, garmentQuery]);
 
-  const total = Object.values(counts).reduce((s, n) => s + n, 0);
-  const runningTotal = catalog.reduce(
-    (sum, item) => sum + (counts[item.serviceId] || 0) * item.unitPrice,
-    0,
-  );
+  const quantityFor = (item: GarmentCatalogItem) => {
+    const plain = counts[item.serviceId] || 0;
+    if (!item.extraDetailsEnabled) return plain;
+    return plain + (pieces[item.serviceId]?.length ?? 0);
+  };
+
+  const lineTotalFor = (item: GarmentCatalogItem) => {
+    const plain = (counts[item.serviceId] || 0) * item.unitPrice;
+    if (!item.extraDetailsEnabled) return plain;
+    return (
+      plain +
+      (pieces[item.serviceId] ?? []).reduce(
+        (sum, piece) => sum + pieceUnitPrice(item.unitPrice, piece),
+        0,
+      )
+    );
+  };
+
+  const total = catalog.reduce((sum, item) => sum + quantityFor(item), 0);
+  const runningTotal = catalog.reduce((sum, item) => sum + lineTotalFor(item), 0);
   const selectedLines = useMemo(
     () =>
       catalog
         .map((item) => {
-          const quantity = counts[item.serviceId] || 0;
-          return {
-            item,
-            quantity,
-            lineTotal: quantity * item.unitPrice,
-          };
+          const plainQuantity = counts[item.serviceId] || 0;
+          const itemPieces = item.extraDetailsEnabled ? pieces[item.serviceId] ?? [] : [];
+          const quantity = plainQuantity + itemPieces.length;
+          const lineTotal =
+            plainQuantity * item.unitPrice +
+            itemPieces.reduce((sum, piece) => sum + pieceUnitPrice(item.unitPrice, piece), 0);
+          return { item, quantity, lineTotal, pieces: itemPieces, plainQuantity };
         })
         .filter((line) => line.quantity > 0),
-    [catalog, counts],
+    [catalog, counts, pieces],
   );
 
   const adjust = (serviceId: string, delta: number) => {
     const item = catalog.find((entry) => entry.serviceId === serviceId);
+    if (!item) return;
+    if (item.extraDetailsEnabled && delta > 0) {
+      if (quantityFor(item) >= maxQuantityForService(item)) return;
+      setDetailPrompt({ serviceId, index: null });
+      return;
+    }
+    if (item.extraDetailsEnabled && delta < 0 && (pieces[serviceId]?.length ?? 0) > 0) {
+      setPieces((prev) => ({
+        ...prev,
+        [serviceId]: (prev[serviceId] ?? []).slice(0, -1),
+      }));
+      return;
+    }
     setCounts((prev) => ({
       ...prev,
-      [serviceId]: clampServiceQuantity((prev[serviceId] || 0) + delta, item ?? {}),
+      [serviceId]: clampServiceQuantity((prev[serviceId] || 0) + delta, item),
     }));
+  };
+
+  const savePiece = (details: GarmentExtraDetails) => {
+    if (!detailPrompt) return;
+    const { serviceId, index } = detailPrompt;
+    setPieces((prev) => {
+      const list = [...(prev[serviceId] ?? [])];
+      if (index == null) list.push(details);
+      else list[index] = details;
+      return { ...prev, [serviceId]: list };
+    });
+    setDetailPrompt(null);
   };
 
   const handleScanCode = async (code: string) => {
@@ -284,9 +347,20 @@ export default function PickupScreen() {
     }
     setSubmitting(true);
     try {
-      const lines = Object.entries(counts)
-        .filter(([, qty]) => qty > 0)
-        .map(([serviceId, quantity]) => ({ serviceId, quantity }));
+      const lines = catalog.flatMap((item) => {
+        const plain = counts[item.serviceId] || 0;
+        const itemPieces = item.extraDetailsEnabled ? pieces[item.serviceId] ?? [] : [];
+        const next: {
+          serviceId: string;
+          quantity: number;
+          extraDetails?: GarmentExtraDetails;
+        }[] = [];
+        if (plain > 0) next.push({ serviceId: item.serviceId, quantity: plain });
+        for (const piece of itemPieces) {
+          next.push({ serviceId: item.serviceId, quantity: 1, extraDetails: piece });
+        }
+        return next;
+      });
 
       if (isEditMode) {
         await updatePickupItems(orderId, communityId, lines);
@@ -519,9 +593,25 @@ export default function PickupScreen() {
                     />
                     <View style={styles.rowText}>
                       <Text style={styles.rowName}>{line.item.name}</Text>
-                      <Text style={styles.rowPrice}>
-                        ₹{line.item.unitPrice} {unitSuffix} · × {line.quantity}
-                      </Text>
+                      {line.pieces.length > 0 ? (
+                        <>
+                          {line.plainQuantity > 0 ? (
+                            <Text style={styles.rowPrice}>
+                              ₹{line.item.unitPrice} {unitSuffix} · × {line.plainQuantity}
+                            </Text>
+                          ) : null}
+                          {line.pieces.map((piece, index) => (
+                            <Text key={`${line.item.serviceId}-${index}`} style={styles.rowReady}>
+                              {formatExtraDetailsSummary(piece)} · ₹
+                              {pieceUnitPrice(line.item.unitPrice, piece)}
+                            </Text>
+                          ))}
+                        </>
+                      ) : (
+                        <Text style={styles.rowPrice}>
+                          ₹{line.item.unitPrice} {unitSuffix} · × {line.quantity}
+                        </Text>
+                      )}
                       {line.item.estimatedDays != null && line.item.estimatedDays > 0 ? (
                         <View style={styles.readyRow}>
                           <MaterialCommunityIcons
@@ -667,6 +757,9 @@ export default function PickupScreen() {
                   Pre-filled from customer estimate
                   {estimatedAmount != null ? ` (₹${estimatedAmount})` : ''}.
                   Adjust counts if needed, then confirm.
+                  {catalog.some((item) => item.extraDetailsEnabled)
+                    ? ' Items that need extra details start at zero. Tap plus for each piece.'
+                    : ''}
                 </Text>
               </View>
             )}
@@ -693,7 +786,8 @@ export default function PickupScreen() {
                   <Text style={styles.emptyCatalog}>No garments match.</Text>
                 ) : null}
                 {visibleGarments.map((item) => {
-                const count = counts[item.serviceId] || 0;
+                const count = quantityFor(item);
+                const itemPieces = item.extraDetailsEnabled ? pieces[item.serviceId] ?? [] : [];
                 const atMin = count <= 0;
                 const atMax = count >= maxQuantityForService(item);
                 const unitSuffix = isWeightService(item) ? '/ kg' : 'each';
@@ -701,52 +795,73 @@ export default function PickupScreen() {
                 return (
                   <View
                     key={item.serviceId}
-                    style={[styles.row, count > 0 && styles.rowSelected]}
+                    style={[styles.row, styles.rowColumn, count > 0 && styles.rowSelected]}
                   >
-                    <View style={styles.rowLeft}>
-                      <MaterialCommunityIcons name="hanger" size={20} color={colors.icon.secondary} />
-                      <View style={styles.rowText}>
-                        <Text style={styles.rowName}>{item.name}</Text>
-                        <Text style={styles.rowPrice}>
-                          ₹{item.unitPrice} {unitSuffix}
-                        </Text>
-                        {item.estimatedDays != null && item.estimatedDays > 0 ? (
-                          <View style={styles.readyRow}>
-                            <MaterialCommunityIcons
-                              name="clock-outline"
-                              size={12}
-                              color={colors.text.muted}
-                            />
-                            <Text style={styles.rowReady}>{formatReadyIn(item.estimatedDays)}</Text>
-                          </View>
-                        ) : null}
+                    <View style={styles.rowInner}>
+                      <View style={styles.rowLeft}>
+                        <MaterialCommunityIcons name="hanger" size={20} color={colors.icon.secondary} />
+                        <View style={styles.rowText}>
+                          <Text style={styles.rowName}>{item.name}</Text>
+                          <Text style={styles.rowPrice}>
+                            ₹{item.unitPrice} {unitSuffix}
+                            {item.extraDetailsEnabled ? ' · extra details' : ''}
+                          </Text>
+                          {item.estimatedDays != null && item.estimatedDays > 0 ? (
+                            <View style={styles.readyRow}>
+                              <MaterialCommunityIcons
+                                name="clock-outline"
+                                size={12}
+                                color={colors.text.muted}
+                              />
+                              <Text style={styles.rowReady}>{formatReadyIn(item.estimatedDays)}</Text>
+                            </View>
+                          ) : null}
+                        </View>
+                      </View>
+                      <View style={styles.counter}>
+                        <Pressable
+                          style={styles.counterBtn}
+                          onPress={() => adjust(item.serviceId, -1)}
+                          disabled={atMin}
+                        >
+                          <MaterialCommunityIcons
+                            name="minus"
+                            size={18}
+                            color={atMin ? colors.icon.inactive : colors.brand.primary}
+                          />
+                        </Pressable>
+                        <Text style={styles.counterValue}>{count}</Text>
+                        <Pressable
+                          style={styles.counterBtn}
+                          onPress={() => adjust(item.serviceId, 1)}
+                          disabled={atMax}
+                        >
+                          <MaterialCommunityIcons
+                            name="plus"
+                            size={18}
+                            color={atMax ? colors.icon.inactive : colors.brand.primary}
+                          />
+                        </Pressable>
                       </View>
                     </View>
-                    <View style={styles.counter}>
-                      <Pressable
-                        style={styles.counterBtn}
-                        onPress={() => adjust(item.serviceId, -1)}
-                        disabled={atMin}
-                      >
-                        <MaterialCommunityIcons
-                          name="minus"
-                          size={18}
-                          color={atMin ? colors.icon.inactive : colors.brand.primary}
-                        />
-                      </Pressable>
-                      <Text style={styles.counterValue}>{count}</Text>
-                      <Pressable
-                        style={styles.counterBtn}
-                        onPress={() => adjust(item.serviceId, 1)}
-                        disabled={atMax}
-                      >
-                        <MaterialCommunityIcons
-                          name="plus"
-                          size={18}
-                          color={atMax ? colors.icon.inactive : colors.brand.primary}
-                        />
-                      </Pressable>
-                    </View>
+                    {itemPieces.length > 0 ? (
+                      <View style={styles.pieceList}>
+                        {itemPieces.map((piece, index) => (
+                          <Pressable
+                            key={`${item.serviceId}-${index}`}
+                            style={styles.pieceChip}
+                            onPress={() => setDetailPrompt({ serviceId: item.serviceId, index })}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Edit extra details ${index + 1}`}
+                          >
+                            <Text style={styles.pieceChipText}>
+                              {index + 1}. {formatExtraDetailsSummary(piece)} · ₹
+                              {pieceUnitPrice(item.unitPrice, piece)}
+                            </Text>
+                          </Pressable>
+                        ))}
+                      </View>
+                    ) : null}
                   </View>
                 );
               })}
@@ -773,6 +888,20 @@ export default function PickupScreen() {
           </View>
         </>
       )}
+
+      <ExtraDetailsModal
+        visible={detailPrompt != null}
+        garmentName={
+          catalog.find((item) => item.serviceId === detailPrompt?.serviceId)?.name ?? 'Garment'
+        }
+        initial={
+          detailPrompt?.index != null
+            ? pieces[detailPrompt.serviceId]?.[detailPrompt.index] ?? null
+            : null
+        }
+        onSave={savePiece}
+        onClose={() => setDetailPrompt(null)}
+      />
 
       <BoxQrScanner
         visible={scannerOpen}
@@ -925,6 +1054,36 @@ const styles = StyleSheet.create({
     marginBottom: spacing.sm,
     borderWidth: 1,
     borderColor: colors.border.default,
+  },
+  rowColumn: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+  },
+  rowInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  pieceList: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.xs,
+    marginTop: spacing.sm,
+  },
+  pieceChip: {
+    maxWidth: '100%',
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border.default,
+    backgroundColor: colors.surface.background,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+  },
+  pieceChipText: {
+    fontFamily: fonts.inter.regular,
+    fontSize: 12,
+    color: colors.text.secondary,
   },
   rowSelected: {
     backgroundColor: colors.brand.accentMuted,

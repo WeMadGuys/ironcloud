@@ -52,6 +52,19 @@ export {
 } from './pricing';
 
 export {
+  ITEM_AGE_OPTIONS,
+  STAIN_AGE_OPTIONS,
+  formatExtraDetailsSummary,
+  itemAgeLabel,
+  parseGarmentExtraDetails,
+  pieceUnitPrice,
+  stainAgeLabel,
+  type GarmentExtraDetails,
+  type ItemAge,
+  type StainAge,
+} from './extra-details';
+
+export {
   MAX_KG_QUANTITY,
   MAX_PIECE_QUANTITY,
   assertServiceQuantities,

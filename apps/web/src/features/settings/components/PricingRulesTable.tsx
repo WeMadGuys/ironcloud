@@ -51,6 +51,7 @@ export type PricingRuleRow = {
   base_price?: number | null;
   discount_price?: number | null;
   estimated_days?: number | null;
+  extra_details_enabled?: boolean | null;
   express_multiplier?: number | null;
   services: ServiceJoin;
   communities?: { name: string } | null;
@@ -162,6 +163,7 @@ function SortableGroup({
           <td>{discountCell(row)}</td>
           <td>{readyCell(row)}</td>
           <td>{String(row.express_multiplier ?? 1.5)}</td>
+          <td>{row.extra_details_enabled ? 'On' : 'Off'}</td>
           <td>
             <div className={dragStyles.actions}>
               <Button variant="secondary" size="sm" onClick={() => onEdit(row)}>
@@ -233,6 +235,7 @@ export function PricingRulesTable({
               <th>Discount</th>
               <th>Ready in</th>
               <th>Express ×</th>
+              <th>Extra details</th>
               <th>Actions</th>
             </tr>
           </thead>

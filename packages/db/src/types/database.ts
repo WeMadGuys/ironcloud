@@ -612,6 +612,7 @@ export interface Database {
           base_price: number;
           discount_price: number | null;
           estimated_days: number | null;
+          extra_details_enabled: boolean;
           express_multiplier: number;
           effective_from: string;
           effective_to: string | null;
@@ -626,6 +627,7 @@ export interface Database {
           base_price: number;
           discount_price?: number | null;
           estimated_days?: number | null;
+          extra_details_enabled?: boolean;
           express_multiplier?: number;
           effective_from?: string;
           effective_to?: string | null;
@@ -640,6 +642,7 @@ export interface Database {
           base_price?: number;
           discount_price?: number | null;
           estimated_days?: number | null;
+          extra_details_enabled?: boolean;
           express_multiplier?: number;
           effective_from?: string;
           effective_to?: string | null;
@@ -1409,6 +1412,7 @@ export interface Database {
           service_id: string;
           quantity: number;
           unit_price: number;
+          extra_details: Json | null;
           before_photo_url: string | null;
           after_photo_url: string | null;
           issue: string | null;
@@ -1421,6 +1425,7 @@ export interface Database {
           service_id: string;
           quantity?: number;
           unit_price: number;
+          extra_details?: Json | null;
           before_photo_url?: string | null;
           after_photo_url?: string | null;
           issue?: string | null;
@@ -1433,6 +1438,7 @@ export interface Database {
           service_id?: string;
           quantity?: number;
           unit_price?: number;
+          extra_details?: Json | null;
           before_photo_url?: string | null;
           after_photo_url?: string | null;
           issue?: string | null;

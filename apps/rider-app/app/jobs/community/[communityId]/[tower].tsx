@@ -9,6 +9,7 @@ import {
   Pressable,
   RefreshControl,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   View,
@@ -20,6 +21,7 @@ import { colors, radius, spacing, typographyScale } from '@ironcloud/ui';
 import { FailStopButton } from '../../../../src/features/jobs/components/FailStopButton';
 import { NotifyPickupEtaButton } from '../../../../src/features/jobs/components/NotifyPickupEtaButton';
 import { resumeFailedPickup } from '../../../../src/features/jobs/services/fail-stop.service';
+import { formatPickupShareText } from '../../../../src/features/jobs/shareCollectedGarments';
 import {
   getFlatJobs,
   type FlatJob,
@@ -41,6 +43,20 @@ function actionLabel(state: FlatJob['buttonState'], dayOffset: number) {
     case 'failed':
       return 'Failed';
   }
+}
+
+function formatRupee(amount: number): string {
+  const rounded = Math.round((amount + Number.EPSILON) * 100) / 100;
+  return Number.isInteger(rounded) ? `₹${rounded}` : `₹${rounded.toFixed(2)}`;
+}
+
+/** Confirmed bill, or the customer estimate while the pickup is still open. */
+function orderAmountLabel(flat: FlatJob): string | null {
+  if (flat.totalAmount > 0) return formatRupee(flat.totalAmount);
+  if (flat.estimatedAmount != null && flat.estimatedAmount > 0) {
+    return `Est. ${formatRupee(flat.estimatedAmount)}`;
+  }
+  return null;
 }
 
 function telHref(phone: string | null | undefined): string | null {
@@ -172,6 +188,23 @@ export default function FlatListScreen() {
     }
   };
 
+  const shareCollectedItems = (flat: FlatJob) => {
+    const message = formatPickupShareText({
+      orderNumber: flat.orderNumber,
+      flat: flat.flatNumber,
+      customerName: flat.customerName,
+      lines: flat.itemSummary.map((item) => ({
+        name: item.garmentName || item.name,
+        quantity: item.quantity,
+        serviceLine: item.serviceLine ?? '',
+        garmentCategory: item.garmentCategory ?? '',
+      })),
+    });
+    void Share.share({ message }).catch(() => {
+      // The sheet was dismissed, or this device has no share target.
+    });
+  };
+
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.header}>
@@ -217,8 +250,16 @@ export default function FlatListScreen() {
             const canFailPickup =
               flat.jobType === 'pickup' && flat.buttonState === 'collect' && dayOffset === 0;
 
+            const isPickup = flat.jobType === 'pickup';
+            const canShareItems = !flat.itemsFromEstimate && flat.itemSummary.length > 0;
+            const amountLabel = orderAmountLabel(flat);
+            const hasItems = flat.itemSummary.length > 0;
+
             return (
-              <View key={`${flat.jobId}`} style={styles.card}>
+              <View
+                key={`${flat.jobId}`}
+                style={[styles.card, isPickup ? styles.cardPickup : styles.cardDelivery]}
+              >
                 <View style={styles.cardTop}>
                   <View style={styles.cardMeta}>
                     <View style={styles.nameRow}>
@@ -244,14 +285,16 @@ export default function FlatListScreen() {
                           color={canCall ? colors.brand.primary : colors.icon.secondary}
                         />
                         </Pressable>
-                      {flat.jobType === 'pickup' && flat.buttonState === 'collect' && dayOffset === 0 ? (
-                        <NotifyPickupEtaButton orderId={flat.orderId} />
+                      {dayOffset === 0 &&
+                      ((flat.jobType === 'pickup' && flat.buttonState === 'collect') ||
+                        (flat.jobType === 'delivery' && flat.buttonState === 'deliver')) ? (
+                        <NotifyPickupEtaButton orderId={flat.orderId} jobType={flat.jobType} />
                       ) : null}
                     </View>
                     <Text style={styles.flatLabel}>Flat {flat.flatNumber}</Text>
                     <Text style={styles.orderId}>#{flat.orderNumber}</Text>
-                    <Text style={styles.jobType}>
-                      {flat.jobType === 'pickup' ? 'Pickup' : 'Delivery'}
+                    <Text style={[styles.jobType, isPickup ? styles.jobTypePickup : styles.jobTypeDelivery]}>
+                      {isPickup ? 'Pickup' : 'Delivery'}
                       {flat.garmentCount > 0 ? ` • ${flat.garmentCount} items` : ''}
                       {flat.itemsFromEstimate ? ' (estimate)' : ''}
                     </Text>
@@ -292,35 +335,71 @@ export default function FlatListScreen() {
                   </Pressable>
                 </View>
 
-                {flat.itemSummary.length > 0 ? (
+                {hasItems || amountLabel ? (
                   <View style={styles.itemsBlock}>
-                    {(expandedItems[flat.jobId]
-                      ? flat.itemSummary
-                      : flat.itemSummary.slice(0, 4)
-                    ).map((item, index) => (
-                      <Text key={`${item.name}-${index}`} style={styles.itemLine}>
-                        {item.quantity}× {item.name}
-                      </Text>
-                    ))}
-                    {flat.itemSummary.length > 4 ? (
-                      <Pressable
-                        onPress={() => toggleItemList(flat.jobId)}
-                        hitSlop={8}
-                        accessibilityRole="button"
-                        accessibilityState={{ expanded: Boolean(expandedItems[flat.jobId]) }}
-                        accessibilityLabel={
-                          expandedItems[flat.jobId]
-                            ? 'Show fewer items'
-                            : `Show ${flat.itemSummary.length - 4} more items`
-                        }
-                      >
-                        <Text style={styles.itemMore}>
-                          {expandedItems[flat.jobId]
-                            ? 'Show less'
-                            : `+${flat.itemSummary.length - 4} more`}
-                        </Text>
-                      </Pressable>
-                    ) : null}
+                    <View style={styles.itemsRow}>
+                      <View style={styles.itemsList}>
+                        {hasItems ? (
+                          <>
+                            {(expandedItems[flat.jobId]
+                              ? flat.itemSummary
+                              : flat.itemSummary.slice(0, 4)
+                            ).map((item, index) => (
+                              <Text key={`${item.name}-${index}`} style={styles.itemLine}>
+                                {item.quantity}× {item.name}
+                              </Text>
+                            ))}
+                            {flat.itemSummary.length > 4 ? (
+                              <Pressable
+                                onPress={() => toggleItemList(flat.jobId)}
+                                hitSlop={8}
+                                accessibilityRole="button"
+                                accessibilityState={{ expanded: Boolean(expandedItems[flat.jobId]) }}
+                                accessibilityLabel={
+                                  expandedItems[flat.jobId]
+                                    ? 'Show fewer items'
+                                    : `Show ${flat.itemSummary.length - 4} more items`
+                                }
+                              >
+                                <Text style={styles.itemMore}>
+                                  {expandedItems[flat.jobId]
+                                    ? 'Show less'
+                                    : `+${flat.itemSummary.length - 4} more`}
+                                </Text>
+                              </Pressable>
+                            ) : null}
+                          </>
+                        ) : (
+                          <Text style={styles.noItemsHintInline}>
+                            {flat.jobType === 'pickup'
+                              ? 'No estimate yet — set counts when collecting'
+                              : 'No items listed'}
+                          </Text>
+                        )}
+                      </View>
+                      {amountLabel || canShareItems ? (
+                        <View style={styles.itemsSide}>
+                          {amountLabel ? (
+                            <Text style={styles.listAmount}>{amountLabel}</Text>
+                          ) : null}
+                          {canShareItems ? (
+                            <Pressable
+                              style={styles.shareBtn}
+                              onPress={() => shareCollectedItems(flat)}
+                              hitSlop={8}
+                              accessibilityRole="button"
+                              accessibilityLabel="Share collected garments"
+                            >
+                              <MaterialCommunityIcons
+                                name="share-variant-outline"
+                                size={18}
+                                color={colors.brand.primary}
+                              />
+                            </Pressable>
+                          ) : null}
+                        </View>
+                      ) : null}
+                    </View>
                   </View>
                 ) : (
                   <Text style={styles.noItemsHint}>
@@ -372,6 +451,16 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border.default,
   },
+  cardPickup: {
+    backgroundColor: colors.brand.accentMuted,
+    borderLeftWidth: 4,
+    borderLeftColor: colors.brand.accent,
+  },
+  cardDelivery: {
+    backgroundColor: colors.status.success.background,
+    borderLeftWidth: 4,
+    borderLeftColor: colors.status.success.foreground,
+  },
   cardTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: spacing.sm },
   cardMeta: { flex: 1 },
   nameRow: {
@@ -406,12 +495,36 @@ const styles = StyleSheet.create({
   },
   orderId: { fontFamily: fonts.inter.regular, fontSize: 12, color: colors.brand.accent, marginTop: 2 },
   jobType: { fontFamily: fonts.inter.regular, fontSize: 12, color: colors.text.muted, marginTop: 2 },
+  jobTypePickup: { color: colors.brand.accent, fontFamily: fonts.inter.semibold },
+  jobTypeDelivery: { color: colors.status.success.foreground, fontFamily: fonts.inter.semibold },
   itemsBlock: {
     marginTop: spacing.md,
     paddingTop: spacing.sm,
     borderTopWidth: 1,
     borderTopColor: colors.border.divider,
-    gap: 2,
+  },
+  itemsRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
+  },
+  itemsList: { flex: 1, gap: 2 },
+  itemsSide: { alignItems: 'flex-end', gap: spacing.sm },
+  listAmount: {
+    fontFamily: fonts.inter.semibold,
+    fontSize: 14,
+    color: colors.text.heading,
+    textAlign: 'right',
+  },
+  shareBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: radius.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surface.background,
+    borderWidth: 1,
+    borderColor: colors.border.default,
   },
   itemLine: {
     fontFamily: fonts.inter.regular,
@@ -427,6 +540,11 @@ const styles = StyleSheet.create({
   },
   noItemsHint: {
     marginTop: spacing.sm,
+    fontFamily: fonts.inter.regular,
+    fontSize: 12,
+    color: colors.text.muted,
+  },
+  noItemsHintInline: {
     fontFamily: fonts.inter.regular,
     fontSize: 12,
     color: colors.text.muted,
