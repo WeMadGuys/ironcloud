@@ -581,26 +581,49 @@ async function writeOrderItems(
     extra_details: GarmentExtraDetails | null;
   }[],
 ): Promise<void> {
-  await (supabase.from('order_items') as ReturnType<typeof supabase.from>)
-    .delete()
+  const itemsTable = () =>
+    supabase.from('order_items') as ReturnType<typeof supabase.from>;
+
+  const { data: existing, error: existingError } = await itemsTable()
+    .select('id')
     .eq('order_id', orderId);
 
-  const rows = lineItems.map((item) => {
-    const row = {
-      order_id: item.order_id,
-      service_id: item.service_id,
-      quantity: item.quantity,
-      unit_price: item.unit_price,
-    };
-    if (!item.extra_details) return row;
-    return { ...row, extra_details: item.extra_details };
-  });
+  if (existingError) throw new Error(existingError.message);
 
-  const { error: itemsError } = await (supabase
-    .from('order_items') as ReturnType<typeof supabase.from>)
-    .insert(rows);
+  const previousIds = ((existing ?? []) as { id: string }[]).map((row) => row.id);
+
+  // Every row includes extra_details so a mix of plain lines and
+  // per-piece lines is one valid insert. Null means the piece has no details.
+  const rows = lineItems.map((item) => ({
+    order_id: item.order_id,
+    service_id: item.service_id,
+    quantity: item.quantity,
+    unit_price: item.unit_price,
+    extra_details: item.extra_details,
+  }));
+
+  const { data: inserted, error: itemsError } = await itemsTable()
+    .insert(rows)
+    .select('id');
 
   if (itemsError) throw new Error(itemsError.message);
+
+  if (previousIds.length === 0) return;
+
+  const { error: deleteError } = await itemsTable().delete().in('id', previousIds);
+
+  if (!deleteError) return;
+
+  const newIds = ((inserted ?? []) as { id: string }[]).map((row) => row.id);
+  if (newIds.length > 0) {
+    const { error: rollbackError } = await itemsTable().delete().in('id', newIds);
+    if (rollbackError) {
+      throw new Error(
+        `${deleteError.message} The new items could not be removed: ${rollbackError.message}`,
+      );
+    }
+  }
+  throw new Error(deleteError.message);
 }
 
 async function adjustWalletForPickupEdit(
@@ -842,7 +865,6 @@ export async function updatePickupItems(
   const built = await buildPickupLineItems(orderId, communityId, items);
   const subtotal = Math.round(built.subtotal * 100) / 100;
   const { lineItems, nameByService } = built;
-  await adjustWalletForPickupEdit(orderId, subtotal);
   await writeOrderItems(orderId, lineItems);
 
   const { error: orderError } = await (supabase
@@ -854,6 +876,8 @@ export async function updatePickupItems(
     .eq('id', orderId);
 
   if (orderError) throw new Error(orderError.message);
+
+  await adjustWalletForPickupEdit(orderId, subtotal);
 
   const garmentCount = lineItems.reduce((s, l) => s + l.quantity, 0);
   const lines = summedServiceLines(lineItems, nameByService)

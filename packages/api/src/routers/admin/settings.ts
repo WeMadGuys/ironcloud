@@ -76,7 +76,7 @@ const pricingServiceObject = z.object({
   basePrice: z.number().positive(),
   discountPrice: z.number().nullable().optional(),
   estimatedDays: z.number().int().min(1).max(60).nullable().optional(),
-  extraDetailsEnabled: z.boolean().optional(),
+  extraDetailsEnabled: z.boolean().default(false),
   expressMultiplier: z.number().positive().optional(),
 });
 
