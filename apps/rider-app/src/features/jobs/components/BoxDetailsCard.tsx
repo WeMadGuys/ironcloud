@@ -8,6 +8,8 @@ type Props = {
   result: BoxScanResult;
   mode: 'pickup' | 'delivery' | 'lookup';
   acting?: boolean;
+  /** Code, error, and the action only. Delivery already knows the stop. */
+  compact?: boolean;
   onAttach?: () => void;
   onRelease?: () => void;
   onDismiss?: () => void;
@@ -29,6 +31,7 @@ export function BoxDetailsCard({
   result,
   mode,
   acting = false,
+  compact = false,
   onAttach,
   onRelease,
   onDismiss,
@@ -72,7 +75,7 @@ export function BoxDetailsCard({
         )}
       </View>
 
-      {box ? (
+      {box && !compact ? (
         <View style={styles.details}>
           <DetailRow label="Status" value={box.status} />
           <DetailRow label="Community" value={box.communityName || '—'} />

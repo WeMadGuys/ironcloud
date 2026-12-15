@@ -1,7 +1,14 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import type { BoxScanResult, OrderBoxRow } from '@ironcloud/db';
+import {
+  listServiceLineChoices,
+  normalizeGarmentCategory,
+  normalizeServiceLine,
+  serviceLineLabel,
+  type BoxScanResult,
+  type OrderBoxRow,
+} from '@ironcloud/db';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -17,11 +24,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { colors, radius, spacing, typographyScale } from '@ironcloud/ui';
 
 import { FailStopButton } from '../../../../src/features/jobs/components/FailStopButton';
-import { NotifyPickupEtaButton } from '../../../../src/features/jobs/components/NotifyPickupEtaButton';
+import { StopSummary } from '../../../../src/features/jobs/components/StopSummary';
 import { DeliveryPaymentSheet } from '../../../../src/features/jobs/components/DeliveryPaymentSheet';
 import { BoxDetailsCard } from '../../../../src/features/jobs/components/BoxDetailsCard';
 import { BoxQrScanner } from '../../../../src/features/jobs/components/BoxQrScanner';
-import { OrderBoxesList } from '../../../../src/features/jobs/components/OrderBoxesList';
 import { AUTH_PROVIDER } from '../../../../src/config/auth';
 import {
   getOrderBoxes,
@@ -35,12 +41,73 @@ import {
   markOrderDelivered,
   type DeliveryItem,
 } from '../../../../src/features/jobs/services/delivery.service';
+import { getOrderPickupDetails } from '../../../../src/features/jobs/services/pickup.service';
+
+type ItemLine = {
+  key: string;
+  quantity: number;
+  garmentName: string;
+  subcategory: string;
+};
+
+type ItemGroup = {
+  key: string;
+  title: string;
+  lines: ItemLine[];
+};
+
+function groupDeliveryItems(items: DeliveryItem[]): ItemGroup[] {
+  const byService = new Map<
+    string,
+    Map<string, { garmentName: string; subcategory: string; quantity: number }>
+  >();
+
+  for (const item of items) {
+    if (item.quantity <= 0) continue;
+    const serviceId = normalizeServiceLine(item.serviceLine);
+    const garmentName = item.garmentName.trim() || 'Garment';
+    const subcategory = normalizeGarmentCategory(item.garmentCategory);
+    const mergeKey = `${garmentName.toLowerCase()}\0${subcategory.toLowerCase()}`;
+    let lines = byService.get(serviceId);
+    if (!lines) {
+      lines = new Map();
+      byService.set(serviceId, lines);
+    }
+    const current = lines.get(mergeKey);
+    if (current) {
+      current.quantity += item.quantity;
+      continue;
+    }
+    lines.set(mergeKey, { garmentName, subcategory, quantity: item.quantity });
+  }
+
+  return listServiceLineChoices(byService.keys(), false).map((serviceId) => {
+    const merged = [...(byService.get(serviceId)?.values() ?? [])].sort((a, b) => {
+      const byName = a.garmentName.localeCompare(b.garmentName);
+      if (byName !== 0) return byName;
+      return a.subcategory.localeCompare(b.subcategory);
+    });
+    return {
+      key: serviceId,
+      title: serviceLineLabel(serviceId),
+      lines: merged.map((line) => ({
+        key: `${serviceId}-${line.garmentName}-${line.subcategory}`,
+        quantity: line.quantity,
+        garmentName: line.garmentName,
+        subcategory: line.subcategory,
+      })),
+    };
+  });
+}
 
 export default function DeliveryScreen() {
   const router = useRouter();
   const { orderId, flat } = useLocalSearchParams<{ orderId: string; flat?: string }>();
 
   const [items, setItems] = useState<DeliveryItem[]>([]);
+  const [customerName, setCustomerName] = useState<string | null>(null);
+  const [customerPhone, setCustomerPhone] = useState<string | null>(null);
+  const [specialInstructions, setSpecialInstructions] = useState<string | null>(null);
   const [orderBoxes, setOrderBoxes] = useState<OrderBoxRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -50,6 +117,9 @@ export default function DeliveryScreen() {
   const [scanBusy, setScanBusy] = useState(false);
   const [scanResult, setScanResult] = useState<BoxScanResult | null>(null);
   const [acting, setActing] = useState(false);
+  const [itemsOpen, setItemsOpen] = useState(false);
+  const [boxesOpen, setBoxesOpen] = useState(false);
+  const boxesReady = useRef(false);
 
   const refreshBoxes = useCallback(async () => {
     if (!orderId) return;
@@ -62,8 +132,15 @@ export default function DeliveryScreen() {
       if (!orderId) return;
       if (showLoader) setLoading(true);
       try {
-        const [data] = await Promise.all([getDeliveryItems(orderId), refreshBoxes()]);
+        const [data, details] = await Promise.all([
+          getDeliveryItems(orderId),
+          getOrderPickupDetails(orderId),
+          refreshBoxes(),
+        ]);
         setItems(data);
+        setCustomerName(details.customerName);
+        setCustomerPhone(details.customerPhone);
+        setSpecialInstructions(details.specialInstructions);
       } finally {
         if (showLoader) setLoading(false);
       }
@@ -85,12 +162,22 @@ export default function DeliveryScreen() {
   }, [loadOrder]);
 
   const activeBoxes = orderBoxes.filter((b) => !b.releasedAt);
-  const releasedCount = orderBoxes.length - activeBoxes.length;
   const allReleased = activeBoxes.length === 0;
   const hadBoxes = orderBoxes.length > 0;
   const canComplete = allReleased;
 
   const total = items.reduce((s, i) => s + i.quantity, 0);
+  const itemGroups = useMemo(() => groupDeliveryItems(items), [items]);
+
+  useEffect(() => {
+    if (loading || boxesReady.current) return;
+    boxesReady.current = true;
+    setBoxesOpen(orderBoxes.some((box) => !box.releasedAt));
+  }, [loading, orderBoxes]);
+
+  useEffect(() => {
+    if (scanResult) setBoxesOpen(true);
+  }, [scanResult]);
 
   const handleScanCode = async (code: string) => {
     if (!orderId) return;
@@ -193,9 +280,7 @@ export default function DeliveryScreen() {
           <MaterialCommunityIcons name="arrow-left" size={24} color={colors.icon.primary} />
         </Pressable>
         <Text style={styles.title}>Deliver — Flat {flat}</Text>
-        <View style={styles.back}>
-          {orderId ? <NotifyPickupEtaButton orderId={orderId} jobType="delivery" /> : null}
-        </View>
+        <View style={styles.back} />
       </View>
 
       {loading ? (
@@ -214,55 +299,119 @@ export default function DeliveryScreen() {
               />
             }
           >
-            <Text style={styles.sectionTitle}>Garments to deliver</Text>
-            {items.length === 0 ? (
-              <Text style={styles.empty}>No garment details on this order.</Text>
-            ) : (
-              items.map((item) => (
-                <View key={item.id} style={styles.row}>
-                  <View style={styles.rowLeft}>
-                    <MaterialCommunityIcons name="hanger" size={20} color={colors.icon.secondary} />
-                    <Text style={styles.rowName}>{item.garmentName}</Text>
-                  </View>
-                  <Text style={styles.qty}>{item.quantity}</Text>
-                </View>
-              ))
-            )}
-            {items.length > 0 && (
-              <View style={styles.totalRow}>
-                <Text style={styles.totalLabel}>Total items</Text>
-                <Text style={styles.totalValue}>{total}</Text>
-              </View>
-            )}
-
-            <View style={styles.boxSection}>
-              <Text style={styles.sectionTitle}>
-                Boxes
-                {hadBoxes ? ` · ${releasedCount}/${orderBoxes.length} released` : ''}
-              </Text>
-              {hadBoxes ? (
-                <>
-                  <Text style={styles.boxHint}>
-                    Scan each assigned box and tap Release. Complete Delivery unlocks when all
-                    boxes are released.
-                  </Text>
-                  <OrderBoxesList
-                    boxes={orderBoxes}
-                    showReleaseState
-                    emptyLabel="No boxes on this order."
+            <StopSummary
+              name={customerName}
+              phone={customerPhone}
+              note={specialInstructions}
+              orderId={orderId}
+              jobType="delivery"
+              showNotify
+            />
+            <View style={styles.card}>
+              <Pressable
+                style={styles.sectionHead}
+                onPress={() => setItemsOpen((open) => !open)}
+                disabled={items.length === 0}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: itemsOpen }}
+                accessibilityLabel={itemsOpen ? 'Hide items' : 'Show items'}
+              >
+                <MaterialCommunityIcons name="hanger" size={18} color={colors.icon.secondary} />
+                <Text style={styles.sectionTitle}>Items</Text>
+                <Text style={styles.sectionMeta}>{items.length === 0 ? 'None' : total}</Text>
+                {items.length > 0 ? (
+                  <MaterialCommunityIcons
+                    name={itemsOpen ? 'chevron-up' : 'chevron-down'}
+                    size={20}
+                    color={colors.text.secondary}
                   />
-                </>
-              ) : (
-                <Text style={styles.boxHint}>
-                  No boxes were attached at pickup. You can complete delivery directly.
-                </Text>
-              )}
+                ) : null}
+              </Pressable>
+              {itemsOpen && itemGroups.length > 0 ? (
+                <View style={styles.sectionBody}>
+                  {itemGroups.map((group, groupIndex) => (
+                    <View
+                      key={group.key}
+                      style={groupIndex > 0 ? styles.serviceGroupNext : styles.serviceGroup}
+                    >
+                      <Text style={styles.serviceTitle}>{group.title}</Text>
+                      {group.lines.map((line) => (
+                        <Text key={line.key} style={styles.itemLine}>
+                          <Text style={styles.itemQty}>{line.quantity}× </Text>
+                          <Text style={styles.itemGarment}>{line.garmentName}</Text>
+                          {line.subcategory ? (
+                            <Text style={styles.itemSub}>.{line.subcategory}</Text>
+                          ) : null}
+                        </Text>
+                      ))}
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+            </View>
 
+            <View style={styles.card}>
+              <Pressable
+                style={styles.sectionHead}
+                onPress={() => setBoxesOpen((open) => !open)}
+                disabled={!hadBoxes}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: boxesOpen }}
+                accessibilityLabel={boxesOpen ? 'Hide boxes' : 'Show boxes'}
+              >
+                <MaterialCommunityIcons
+                  name="package-variant-closed"
+                  size={18}
+                  color={colors.icon.secondary}
+                />
+                <Text style={styles.sectionTitle}>Boxes</Text>
+                <Text
+                  style={[
+                    styles.sectionMeta,
+                    hadBoxes && allReleased && styles.metaOk,
+                    hadBoxes && !allReleased && styles.metaWarn,
+                  ]}
+                >
+                  {hadBoxes ? (allReleased ? 'Done' : `${activeBoxes.length} left`) : 'None'}
+                </Text>
+                {hadBoxes ? (
+                  <MaterialCommunityIcons
+                    name={boxesOpen ? 'chevron-up' : 'chevron-down'}
+                    size={20}
+                    color={colors.text.secondary}
+                  />
+                ) : null}
+              </Pressable>
+              {boxesOpen && hadBoxes ? (
+                <View style={styles.sectionBody}>
+                  {orderBoxes.map((box) => {
+                    const released = Boolean(box.releasedAt);
+                    return (
+                      <View key={box.id} style={styles.boxRow}>
+                        <MaterialCommunityIcons
+                          name={released ? 'check-circle' : 'package-variant-closed'}
+                          size={16}
+                          color={
+                            released ? colors.status.success.foreground : colors.icon.secondary
+                          }
+                        />
+                        <Text style={styles.boxCode} numberOfLines={1}>
+                          {box.boxCode}
+                        </Text>
+                        <Text style={released ? styles.boxDone : styles.boxOpen}>
+                          {released ? 'Done' : 'Open'}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              ) : null}
               {scanResult ? (
                 <View style={styles.scanResultWrap}>
                   <BoxDetailsCard
                     result={scanResult}
                     mode="delivery"
+                    compact
                     acting={acting}
                     onRelease={() => void handleRelease()}
                     onDismiss={() => setScanResult(null)}
@@ -273,30 +422,32 @@ export default function DeliveryScreen() {
           </ScrollView>
 
           <View style={styles.footer}>
-            {hadBoxes && !allReleased ? (
-              <Pressable style={styles.scanBtn} onPress={() => setScannerOpen(true)}>
-                <MaterialCommunityIcons
-                  name="qrcode-scan"
-                  size={20}
-                  color={colors.brand.onPrimary}
-                />
-                <Text style={styles.confirmText}>Scan Box QR</Text>
+            <View style={styles.footerRow}>
+              {hadBoxes && !allReleased ? (
+                <Pressable style={styles.scanBtn} onPress={() => setScannerOpen(true)}>
+                  <MaterialCommunityIcons
+                    name="qrcode-scan"
+                    size={18}
+                    color={colors.brand.onPrimary}
+                  />
+                  <Text style={styles.confirmText}>Scan</Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                style={[
+                  styles.confirmBtn,
+                  (!canComplete || submitting) && styles.confirmDisabled,
+                ]}
+                onPress={handleConfirm}
+                disabled={!canComplete || submitting}
+              >
+                {submitting ? (
+                  <ActivityIndicator color={colors.brand.onPrimary} />
+                ) : (
+                  <Text style={styles.confirmText}>Delivered</Text>
+                )}
               </Pressable>
-            ) : null}
-            <Pressable
-              style={[
-                styles.confirmBtn,
-                (!canComplete || submitting) && styles.confirmDisabled,
-              ]}
-              onPress={handleConfirm}
-              disabled={!canComplete || submitting}
-            >
-              {submitting ? (
-                <ActivityIndicator color={colors.brand.onPrimary} />
-              ) : (
-                <Text style={styles.confirmText}>Confirm Delivered</Text>
-              )}
-            </Pressable>
+            </View>
             {orderId ? (
               <FailStopButton
                 orderId={orderId}
@@ -351,47 +502,75 @@ const styles = StyleSheet.create({
   },
   loader: { marginTop: spacing['2xl'] },
   scroll: { flex: 1 },
-  list: { padding: spacing.lg, paddingBottom: spacing.lg },
+  list: { padding: spacing.lg, paddingBottom: spacing.md, gap: spacing.sm },
+  card: {
+    backgroundColor: colors.surface.elevated,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border.default,
+    overflow: 'hidden',
+  },
+  sectionHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    minHeight: 48,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
   sectionTitle: {
+    flex: 1,
+    fontFamily: fonts.inter.semibold,
+    fontSize: 15,
+    color: colors.text.heading,
+  },
+  sectionMeta: {
+    fontFamily: fonts.inter.semibold,
+    fontSize: 13,
+    color: colors.text.secondary,
+  },
+  metaOk: { color: colors.status.success.foreground },
+  metaWarn: { color: colors.status.warning.foreground },
+  sectionBody: {
+    paddingHorizontal: spacing.md,
+    paddingBottom: spacing.md,
+    borderTopWidth: 1,
+    borderTopColor: colors.border.divider,
+    paddingTop: spacing.sm,
+  },
+  serviceGroup: { gap: 2 },
+  serviceGroupNext: { gap: 2, marginTop: spacing.md },
+  serviceTitle: {
+    fontFamily: fonts.poppins.semibold,
+    fontSize: 12,
+    lineHeight: 16,
+    letterSpacing: 0.4,
+    color: colors.text.secondary,
+    marginBottom: 2,
+  },
+  itemLine: {
+    fontFamily: fonts.inter.regular,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.text.primary,
+  },
+  itemQty: { fontFamily: fonts.inter.semibold, fontSize: 13, color: colors.text.heading },
+  itemGarment: { fontFamily: fonts.inter.medium, fontSize: 13, color: colors.text.primary },
+  itemSub: { fontFamily: fonts.inter.regular, fontSize: 12, color: colors.text.muted },
+  boxRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 28 },
+  boxCode: {
+    flex: 1,
     fontFamily: fonts.inter.semibold,
     fontSize: 14,
     color: colors.text.heading,
-    marginBottom: spacing.md,
   },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: colors.surface.elevated,
-    borderRadius: radius.lg,
-    padding: spacing.md,
-    marginBottom: spacing.sm,
-    borderWidth: 1,
-    borderColor: colors.border.default,
+  boxDone: { fontFamily: fonts.inter.semibold, fontSize: 12, color: colors.status.success.foreground },
+  boxOpen: { fontFamily: fonts.inter.semibold, fontSize: 12, color: colors.status.warning.foreground },
+  scanResultWrap: {
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.xs,
+    paddingBottom: spacing.md,
   },
-  rowLeft: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  rowName: { fontFamily: fonts.inter.regular, fontSize: 14, color: colors.text.primary },
-  qty: { fontFamily: fonts.inter.semibold, fontSize: 15, color: colors.text.heading },
-  totalRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: spacing.md,
-    paddingTop: spacing.md,
-    borderTopWidth: 1,
-    borderTopColor: colors.border.divider,
-  },
-  totalLabel: { fontFamily: fonts.inter.semibold, fontSize: 14, color: colors.text.heading },
-  totalValue: { fontFamily: fonts.poppins.bold, fontSize: 16, color: colors.text.heading },
-  empty: { fontFamily: fonts.inter.regular, fontSize: 13, color: colors.text.muted },
-  boxSection: { marginTop: spacing.xl },
-  boxHint: {
-    fontFamily: fonts.inter.regular,
-    fontSize: 13,
-    color: colors.text.secondary,
-    marginBottom: spacing.md,
-    lineHeight: 18,
-  },
-  scanResultWrap: { marginTop: spacing.md },
   footer: {
     padding: spacing.lg,
     backgroundColor: colors.surface.background,
@@ -399,7 +578,9 @@ const styles = StyleSheet.create({
     borderTopColor: colors.border.divider,
     gap: spacing.sm,
   },
+  footerRow: { flexDirection: 'row', gap: spacing.sm },
   scanBtn: {
+    flex: 1,
     backgroundColor: colors.brand.primary,
     borderRadius: radius.lg,
     paddingVertical: spacing.md,
@@ -409,6 +590,7 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   confirmBtn: {
+    flex: 1,
     backgroundColor: colors.status.success.foreground,
     borderRadius: radius.lg,
     paddingVertical: spacing.md,

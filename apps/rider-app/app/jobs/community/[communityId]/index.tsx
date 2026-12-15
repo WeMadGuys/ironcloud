@@ -66,7 +66,7 @@ export default function CommunityTowersScreen() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.header}>
-        <Pressable style={styles.back} onPress={() => router.back()}>
+        <Pressable style={styles.back} onPress={() => router.replace('/(tabs)/home')}>
           <MaterialCommunityIcons name="arrow-left" size={24} color={colors.icon.primary} />
         </Pressable>
         <Text style={styles.title}>Select Tower / Block</Text>

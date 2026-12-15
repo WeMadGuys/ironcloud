@@ -425,11 +425,12 @@ export async function getOrderPickupDetails(orderId: string): Promise<{
   estimatedAmount: number | null;
   customerName: string | null;
   customerPhone: string | null;
+  tower: string | null;
 }> {
   const { data, error } = await (supabase
     .from('orders') as ReturnType<typeof supabase.from>)
     .select(
-      'order_number, status, special_instructions, estimated_amount, customer:customer_id (full_name, phone)',
+      'order_number, status, special_instructions, estimated_amount, customer:customer_id (full_name, phone), address:address_id (tower)',
     )
     .eq('id', orderId)
     .maybeSingle();
@@ -443,6 +444,7 @@ export async function getOrderPickupDetails(orderId: string): Promise<{
       estimatedAmount: null,
       customerName: null,
       customerPhone: null,
+      tower: null,
     };
   }
 
@@ -452,6 +454,7 @@ export async function getOrderPickupDetails(orderId: string): Promise<{
     special_instructions: string | null;
     estimated_amount: number | null;
     customer: { full_name: string | null; phone: string | null } | null;
+    address: { tower: string | null } | null;
   };
 
   return {
@@ -462,6 +465,7 @@ export async function getOrderPickupDetails(orderId: string): Promise<{
       row.estimated_amount != null ? Number(row.estimated_amount) : null,
     customerName: row.customer?.full_name?.trim() || null,
     customerPhone: row.customer?.phone?.trim() || null,
+    tower: row.address?.tower?.trim() || null,
   };
 }
 

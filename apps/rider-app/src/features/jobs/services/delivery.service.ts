@@ -1,5 +1,3 @@
-import { formatServiceDisplayName } from '@ironcloud/db';
-
 import { AUTH_PROVIDER, MOCK_RIDER_ID } from '../../../config/auth';
 import { getApiBaseUrl } from '../../../lib/api';
 import { supabase } from '../../../lib/supabase';
@@ -11,6 +9,8 @@ import { deletePickupPhotos } from './pickup-photos.service';
 export type DeliveryItem = {
   id: string;
   garmentName: string;
+  serviceLine: string;
+  garmentCategory: string;
   quantity: number;
   unitPrice: number;
 };
@@ -18,7 +18,7 @@ export type DeliveryItem = {
 export async function getDeliveryItems(orderId: string): Promise<DeliveryItem[]> {
   const { data, error } = await (supabase
     .from('order_items') as ReturnType<typeof supabase.from>)
-    .select('id, quantity, unit_price, service:service_id (name, category)')
+    .select('id, quantity, unit_price, service:service_id (name, category, garment_category)')
     .eq('order_id', orderId);
 
   if (error) {
@@ -30,13 +30,16 @@ export async function getDeliveryItems(orderId: string): Promise<DeliveryItem[]>
     id: string;
     quantity: number;
     unit_price: number;
-    service: { name: string; category?: string | null } | null;
+    service: {
+      name: string;
+      category?: string | null;
+      garment_category?: string | null;
+    } | null;
   }[]) || []).map((row) => ({
     id: row.id,
-    garmentName: formatServiceDisplayName(
-      row.service?.name || 'Garment',
-      row.service?.category,
-    ),
+    garmentName: (row.service?.name || 'Garment').trim() || 'Garment',
+    serviceLine: row.service?.category ?? '',
+    garmentCategory: row.service?.garment_category ?? '',
     quantity: row.quantity,
     unitPrice: Number(row.unit_price),
   }));

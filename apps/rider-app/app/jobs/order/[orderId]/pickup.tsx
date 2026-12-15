@@ -14,11 +14,10 @@ import {
   type ServiceLineId,
 } from '@ironcloud/db';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Linking,
   Platform,
   Pressable,
   RefreshControl,
@@ -36,8 +35,7 @@ import { GarmentCatalogFilters } from '../../../../src/features/jobs/components/
 import { ExtraDetailsModal } from '../../../../src/features/jobs/components/ExtraDetailsModal';
 import { BoxDetailsCard } from '../../../../src/features/jobs/components/BoxDetailsCard';
 import { BoxQrScanner } from '../../../../src/features/jobs/components/BoxQrScanner';
-import { OrderBoxesList } from '../../../../src/features/jobs/components/OrderBoxesList';
-import { NotifyPickupEtaButton } from '../../../../src/features/jobs/components/NotifyPickupEtaButton';
+import { StopSummary } from '../../../../src/features/jobs/components/StopSummary';
 import { formatPickupShareText } from '../../../../src/features/jobs/shareCollectedGarments';
 import { PickupPhotosSection } from '../../../../src/features/jobs/components/PickupPhotosSection';
 import {
@@ -59,27 +57,17 @@ import {
   type GarmentCatalogItem,
 } from '../../../../src/features/jobs/services/pickup.service';
 
-function formatStatus(status: string): string {
-  if (!status) return '';
-  return status.replace(/_/g, ' ');
-}
-
-function telHref(phone: string | null | undefined): string | null {
-  if (!phone?.trim()) return null;
-  const digits = phone.replace(/\D/g, '');
-  if (digits.length < 10) return null;
-  return `tel:+91${digits.slice(-10)}`;
-}
-
 type Step = 'boxes' | 'garments' | 'review';
 
 export default function PickupScreen() {
   const router = useRouter();
-  const { orderId, communityId, flat, mode } = useLocalSearchParams<{
+  const { orderId, communityId, flat, mode, tower, day } = useLocalSearchParams<{
     orderId: string;
     communityId: string;
     flat?: string;
     mode?: string;
+    tower?: string;
+    day?: string;
   }>();
   const isEditMode = mode === 'edit';
 
@@ -95,10 +83,10 @@ export default function PickupScreen() {
   const [fromConfirmedItems, setFromConfirmedItems] = useState(false);
   const [estimatedAmount, setEstimatedAmount] = useState<number | null>(null);
   const [orderNumber, setOrderNumber] = useState('');
-  const [orderStatus, setOrderStatus] = useState('');
   const [specialInstructions, setSpecialInstructions] = useState<string | null>(null);
   const [customerName, setCustomerName] = useState<string | null>(null);
   const [customerPhone, setCustomerPhone] = useState<string | null>(null);
+  const [orderTower, setOrderTower] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [photoRefreshKey, setPhotoRefreshKey] = useState(0);
@@ -114,6 +102,8 @@ export default function PickupScreen() {
   const [serviceLine, setServiceLine] = useState('');
   const [garmentCategory, setGarmentCategory] = useState('');
   const [categoryOrder, setCategoryOrder] = useState<string[]>([]);
+  const [boxesOpen, setBoxesOpen] = useState(false);
+  const boxesReady = useRef(false);
 
   const refreshBoxes = useCallback(async () => {
     if (!orderId) return;
@@ -169,10 +159,10 @@ export default function PickupScreen() {
         setFromCustomerEstimate(!preferConfirmed && estimatePrefill.hasEstimate);
         setEstimatedAmount(estimatePrefill.estimatedAmount ?? details.estimatedAmount);
         setOrderNumber(details.orderNumber);
-        setOrderStatus(details.status);
         setSpecialInstructions(details.specialInstructions);
         setCustomerName(details.customerName);
         setCustomerPhone(details.customerPhone);
+        setOrderTower(details.tower);
       } finally {
         if (showLoader) setLoading(false);
       }
@@ -194,10 +184,44 @@ export default function PickupScreen() {
     }
   }, [loadOrder]);
 
-  const canCall = Boolean(telHref(customerPhone));
-  const callCustomer = () => {
-    const href = telHref(customerPhone);
-    if (href) void Linking.openURL(href);
+  useEffect(() => {
+    if (loading || boxesReady.current) return;
+    boxesReady.current = true;
+    setBoxesOpen(attachedBoxes.length > 0);
+  }, [loading, attachedBoxes]);
+
+  useEffect(() => {
+    if (scanResult) setBoxesOpen(true);
+  }, [scanResult]);
+
+  const routeParam = (value: string | string[] | undefined): string => {
+    if (Array.isArray(value)) return value[0] ?? '';
+    return value ?? '';
+  };
+
+  const returnToOrderList = () => {
+    const community = routeParam(communityId);
+    const towerName = routeParam(tower) || orderTower || '';
+    const dayValue = routeParam(day) || '0';
+    if (community && towerName) {
+      router.replace({
+        pathname: '/jobs/community/[communityId]/[tower]',
+        params: {
+          communityId: community,
+          tower: towerName,
+          day: dayValue,
+        },
+      });
+      return;
+    }
+    if (community) {
+      router.replace({
+        pathname: '/jobs/community/[communityId]',
+        params: { communityId: community, day: dayValue },
+      });
+      return;
+    }
+    router.replace('/(tabs)/home');
   };
 
   const browse = useMemo(
@@ -367,7 +391,7 @@ export default function PickupScreen() {
       } else {
         await confirmPickup(orderId, communityId, lines, { deliverTomorrow });
       }
-      router.back();
+      returnToOrderList();
     } catch (error) {
       if (isInsufficientWalletError(error)) {
         const amount =
@@ -416,7 +440,7 @@ export default function PickupScreen() {
     setSubmitting(true);
     try {
       await cancelCollectedOrder(orderId);
-      router.back();
+      returnToOrderList();
     } catch (error) {
       Alert.alert(
         'Cancel failed',
@@ -426,6 +450,25 @@ export default function PickupScreen() {
       setSubmitting(false);
     }
   };
+
+  const stopSummary = (
+    <StopSummary
+      name={customerName}
+      phone={customerPhone}
+      note={specialInstructions}
+      orderId={orderId}
+      jobType="pickup"
+      showNotify={!isEditMode}
+    />
+  );
+
+  const screenTitle = isEditMode
+    ? step === 'review'
+      ? `Review — Flat ${flat}`
+      : `Edit — Flat ${flat}`
+    : step === 'review'
+      ? `Review — Flat ${flat}`
+      : `Collect — Flat ${flat}`;
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -441,22 +484,15 @@ export default function PickupScreen() {
               setStep('boxes');
               return;
             }
-            router.back();
+            returnToOrderList();
           }}
+          hitSlop={12}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
         >
           <MaterialCommunityIcons name="arrow-left" size={24} color={colors.icon.primary} />
         </Pressable>
-        <Text style={styles.title}>
-          {isEditMode
-            ? step === 'review'
-              ? `Review — Flat ${flat}`
-              : `Edit items — Flat ${flat}`
-            : step === 'boxes'
-              ? `Boxes — Flat ${flat}`
-              : step === 'review'
-                ? `Review — Flat ${flat}`
-                : `Collect — Flat ${flat}`}
-        </Text>
+        <Text style={styles.title}>{screenTitle}</Text>
         <View style={styles.back} />
       </View>
 
@@ -465,6 +501,7 @@ export default function PickupScreen() {
       ) : step === 'boxes' && !isEditMode ? (
         <>
           <ScrollView
+            style={styles.scroll}
             contentContainerStyle={styles.list}
             refreshControl={
               <RefreshControl
@@ -475,116 +512,131 @@ export default function PickupScreen() {
               />
             }
           >
-            <View style={styles.metaCard}>
-              <View style={styles.nameRow}>
-                <Text style={styles.contactName} numberOfLines={2}>
-                  {customerName || 'Name not available'}
-                </Text>
-                <Pressable
-                  style={[styles.contactIconBtn, !canCall && styles.contactIconBtnMuted]}
-                  onPress={callCustomer}
-                  disabled={!canCall}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel={canCall ? 'Call customer' : 'Phone not available'}
-                >
-                  <MaterialCommunityIcons
-                    name={canCall ? 'phone' : 'phone-outline'}
-                    size={18}
-                    color={canCall ? colors.brand.primary : colors.icon.secondary}
-                  />
-                </Pressable>
-                {orderId && !isEditMode ? <NotifyPickupEtaButton orderId={orderId} /> : null}
-              </View>
-              {flat ? <Text style={styles.flatLabel}>Flat {flat}</Text> : null}
-              {orderNumber ? <Text style={styles.metaOrder}>#{orderNumber}</Text> : null}
-              {orderStatus ? (
-                <Text style={styles.metaStatus}>{formatStatus(orderStatus)}</Text>
-              ) : null}
-              <Text style={styles.metaHint}>
-                Scan and Attach each physical box used for this pickup. You can attach more than
-                one if clothes do not fit in a single box.
-              </Text>
-            </View>
-
-            <Text style={styles.sectionTitle}>
-              Attached boxes ({attachedBoxes.length})
-            </Text>
-            <OrderBoxesList boxes={attachedBoxes} />
-
-            {scanResult ? (
-              <View style={styles.scanResultWrap}>
-                <BoxDetailsCard
-                  result={scanResult}
-                  mode="pickup"
-                  acting={acting}
-                  onAttach={() => void handleAttach()}
-                  onDismiss={() => setScanResult(null)}
+            {stopSummary}
+            <View style={styles.card}>
+              <Pressable
+                style={styles.sectionHead}
+                onPress={() => setBoxesOpen((open) => !open)}
+                disabled={attachedBoxes.length === 0}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: boxesOpen }}
+                accessibilityLabel={boxesOpen ? 'Hide boxes' : 'Show boxes'}
+              >
+                <MaterialCommunityIcons
+                  name="package-variant-closed"
+                  size={18}
+                  color={colors.icon.secondary}
                 />
-              </View>
-            ) : null}
+                <Text style={styles.sectionTitle}>Boxes</Text>
+                <Text style={styles.sectionMeta}>
+                  {attachedBoxes.length === 0 ? 'None' : attachedBoxes.length}
+                </Text>
+                {attachedBoxes.length > 0 ? (
+                  <MaterialCommunityIcons
+                    name={boxesOpen ? 'chevron-up' : 'chevron-down'}
+                    size={20}
+                    color={colors.text.secondary}
+                  />
+                ) : null}
+              </Pressable>
+              {boxesOpen && attachedBoxes.length > 0 ? (
+                <View style={styles.sectionBody}>
+                  {attachedBoxes.map((box) => (
+                    <View key={box.id} style={styles.boxRow}>
+                      <MaterialCommunityIcons
+                        name="package-variant-closed"
+                        size={16}
+                        color={colors.icon.secondary}
+                      />
+                      <Text style={styles.boxCode} numberOfLines={1}>
+                        {box.boxCode}
+                      </Text>
+                      <Text style={styles.boxAttached}>Attached</Text>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+              {scanResult ? (
+                <View style={styles.scanResultWrap}>
+                  <BoxDetailsCard
+                    result={scanResult}
+                    mode="pickup"
+                    compact
+                    acting={acting}
+                    onAttach={() => void handleAttach()}
+                    onDismiss={() => setScanResult(null)}
+                  />
+                </View>
+              ) : null}
+            </View>
           </ScrollView>
 
           <View style={styles.footer}>
-            <Pressable style={styles.scanBtn} onPress={() => setScannerOpen(true)}>
-              <MaterialCommunityIcons name="qrcode-scan" size={20} color={colors.brand.onPrimary} />
-              <Text style={styles.confirmText}>Scan Box QR</Text>
-            </Pressable>
-            <Pressable
-              style={[
-                styles.continueBtn,
-                attachedBoxes.length === 0 && styles.confirmDisabled,
-              ]}
-              disabled={attachedBoxes.length === 0}
-              onPress={() => setStep('garments')}
-            >
-              <Text style={styles.continueText}>Continue to garments</Text>
-            </Pressable>
+            <View style={styles.footerRow}>
+              <Pressable style={styles.scanBtn} onPress={() => setScannerOpen(true)}>
+                <MaterialCommunityIcons
+                  name="qrcode-scan"
+                  size={18}
+                  color={colors.brand.onPrimary}
+                />
+                <Text style={styles.confirmText}>Scan</Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.confirmBtn,
+                  attachedBoxes.length === 0 && styles.confirmDisabled,
+                ]}
+                disabled={attachedBoxes.length === 0}
+                onPress={() => setStep('garments')}
+              >
+                <Text style={styles.confirmText}>Items</Text>
+              </Pressable>
+            </View>
           </View>
         </>
       ) : step === 'review' ? (
         <>
-          <ScrollView
-            contentContainerStyle={[
-              styles.list,
-              isEditMode ? styles.listWithCancel : styles.listWithTomorrow,
-            ]}
-          >
-            <View style={styles.reviewHeader}>
-              <Text style={[styles.sectionTitle, styles.reviewTitle]}>Selected garments</Text>
-              <Pressable
-                style={styles.shareBtn}
-                onPress={() => {
-                  const message = formatPickupShareText({
-                    orderNumber,
-                    flat: typeof flat === 'string' ? flat : '',
-                    customerName,
-                    lines: selectedLines.map((line) => ({
-                      name: line.item.name,
-                      quantity: line.quantity,
-                      serviceLine: line.item.serviceLine,
-                      garmentCategory: line.item.garmentCategory,
-                    })),
-                  });
-                  void Share.share({ message }).catch(() => {
-                    // The sheet was dismissed, or this device has no share target.
-                  });
-                }}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel="Share collected garments"
-              >
-                <MaterialCommunityIcons
-                  name="share-variant-outline"
-                  size={18}
-                  color={colors.brand.primary}
-                />
-              </Pressable>
-            </View>
+          <ScrollView style={styles.scroll} contentContainerStyle={styles.list}>
+            {stopSummary}
+            <View style={styles.card}>
+              <View style={styles.sectionHead}>
+                <MaterialCommunityIcons name="hanger" size={18} color={colors.icon.secondary} />
+                <Text style={styles.sectionTitle}>Items</Text>
+                <Text style={styles.sectionMeta}>{total}</Text>
+                <Pressable
+                  style={styles.shareBtn}
+                  onPress={() => {
+                    const message = formatPickupShareText({
+                      orderNumber,
+                      flat: typeof flat === 'string' ? flat : '',
+                      customerName,
+                      lines: selectedLines.map((line) => ({
+                        name: line.item.name,
+                        quantity: line.quantity,
+                        serviceLine: line.item.serviceLine,
+                        garmentCategory: line.item.garmentCategory,
+                      })),
+                    });
+                    void Share.share({ message }).catch(() => {
+                      // The sheet was dismissed, or this device has no share target.
+                    });
+                  }}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Share collected garments"
+                >
+                  <MaterialCommunityIcons
+                    name="share-variant-outline"
+                    size={18}
+                    color={colors.brand.primary}
+                  />
+                </Pressable>
+              </View>
+              <View style={styles.sectionBody}>
             {selectedLines.map((line) => {
               const unitSuffix = isWeightService(line.item) ? '/ kg' : 'each';
               return (
-                <View key={line.item.serviceId} style={styles.row}>
+                <View key={line.item.serviceId} style={styles.reviewLine}>
                   <View style={styles.rowLeft}>
                     <MaterialCommunityIcons
                       name="hanger"
@@ -630,6 +682,8 @@ export default function PickupScreen() {
                 </View>
               );
             })}
+              </View>
+            </View>
           </ScrollView>
 
           <View style={styles.footer}>
@@ -683,6 +737,7 @@ export default function PickupScreen() {
       ) : (
         <>
           <ScrollView
+            style={styles.scroll}
             contentContainerStyle={styles.list}
             keyboardShouldPersistTaps="handled"
             refreshControl={
@@ -694,77 +749,26 @@ export default function PickupScreen() {
               />
             }
           >
-            <View style={styles.metaCard}>
-              <View style={styles.nameRow}>
-                <Text style={styles.contactName} numberOfLines={2}>
-                  {customerName || 'Name not available'}
-                </Text>
-                <Pressable
-                  style={[styles.contactIconBtn, !canCall && styles.contactIconBtnMuted]}
-                  onPress={callCustomer}
-                  disabled={!canCall}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel={canCall ? 'Call customer' : 'Phone not available'}
-                >
-                  <MaterialCommunityIcons
-                    name={canCall ? 'phone' : 'phone-outline'}
-                    size={18}
-                    color={canCall ? colors.brand.primary : colors.icon.secondary}
-                  />
-                </Pressable>
-                {orderId && !isEditMode ? <NotifyPickupEtaButton orderId={orderId} /> : null}
-              </View>
-              {flat ? <Text style={styles.flatLabel}>Flat {flat}</Text> : null}
-              {orderNumber ? <Text style={styles.metaOrder}>#{orderNumber}</Text> : null}
-              {orderStatus ? (
-                <Text style={styles.metaStatus}>{formatStatus(orderStatus)}</Text>
-              ) : null}
+            {stopSummary}
+            {!isEditMode && attachedBoxes.length > 0 ? (
+              <Text style={styles.note}>
+                Boxes: {attachedBoxes.map((box) => box.boxCode).join(', ')}
+              </Text>
+            ) : null}
 
-              {specialInstructions ? (
-                <Text style={styles.metaNote}>Note: {specialInstructions}</Text>
-              ) : null}
+            {fromConfirmedItems ? (
+              <Text style={styles.note}>Collected items. Adjust counts, then save.</Text>
+            ) : null}
 
-              {!isEditMode && attachedBoxes.length > 0 ? (
-                <Text style={styles.metaNote}>
-                  Boxes: {attachedBoxes.map((b) => b.boxCode).join(', ')}
-                </Text>
-              ) : null}
-            </View>
-
-            {fromConfirmedItems && (
-              <View style={styles.estimateBanner}>
-                <MaterialCommunityIcons
-                  name="pencil-outline"
-                  size={18}
-                  color={colors.status.info.foreground}
-                />
-                <Text style={styles.estimateBannerText}>
-                  Showing collected items. Adjust counts if something was wrong or missing,
-                  then save.
-                </Text>
-              </View>
-            )}
-
-            {fromCustomerEstimate && !fromConfirmedItems && (
-              <View style={styles.estimateBanner}>
-                <MaterialCommunityIcons
-                  name="information-outline"
-                  size={18}
-                  color={colors.status.info.foreground}
-                />
-                <Text style={styles.estimateBannerText}>
-                  Pre-filled from customer estimate
-                  {estimatedAmount != null ? ` (₹${estimatedAmount})` : ''}.
-                  Adjust counts if needed, then confirm.
-                  {catalog.some((item) => item.extraDetailsEnabled)
-                    ? ' Items that need extra details start at zero. Tap plus for each piece.'
-                    : ''}
-                </Text>
-              </View>
-            )}
-
-            <Text style={styles.sectionTitle}>Garments to pick up</Text>
+            {fromCustomerEstimate && !fromConfirmedItems ? (
+              <Text style={styles.note}>
+                From the customer estimate
+                {estimatedAmount != null ? ` · ₹${estimatedAmount}` : ''}. Adjust if needed.
+                {catalog.some((item) => item.extraDetailsEnabled)
+                  ? ' Tap plus for items that need extra details.'
+                  : ''}
+              </Text>
+            ) : null}
 
             {catalog.length === 0 ? (
               <Text style={styles.emptyCatalog}>
@@ -926,6 +930,7 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.md,
     borderBottomWidth: 1,
     borderBottomColor: colors.border.divider,
+    zIndex: 2,
   },
   back: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   title: {
@@ -936,113 +941,82 @@ const styles = StyleSheet.create({
     color: colors.text.heading,
   },
   loader: { marginTop: spacing['2xl'] },
-  list: { padding: spacing.lg, paddingBottom: 160 },
-  listWithTomorrow: { paddingBottom: 220 },
-  listWithCancel: { paddingBottom: 230 },
-  metaCard: {
+  scroll: { flex: 1 },
+  list: { padding: spacing.lg, paddingBottom: spacing.md, gap: spacing.sm },
+  note: {
+    fontFamily: fonts.inter.regular,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.text.secondary,
+  },
+  card: {
     backgroundColor: colors.surface.elevated,
     borderRadius: radius.lg,
-    padding: spacing.md,
-    marginBottom: spacing.md,
     borderWidth: 1,
     borderColor: colors.border.default,
-    gap: 4,
+    overflow: 'hidden',
   },
-  metaOrder: {
+  sectionHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    minHeight: 48,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  sectionTitle: {
+    flex: 1,
     fontFamily: fonts.inter.semibold,
     fontSize: 15,
     color: colors.text.heading,
   },
-  metaStatus: {
-    fontFamily: fonts.inter.regular,
+  sectionMeta: {
+    fontFamily: fonts.inter.semibold,
     fontSize: 13,
     color: colors.text.secondary,
-    textTransform: 'capitalize',
   },
-  metaHint: {
-    fontFamily: fonts.inter.regular,
-    fontSize: 13,
-    color: colors.text.secondary,
-    marginTop: 4,
-    lineHeight: 18,
-  },
-  metaNote: {
-    fontFamily: fonts.inter.regular,
-    fontSize: 13,
-    color: colors.text.secondary,
-    marginTop: 4,
-  },
-  nameRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  sectionBody: {
+    paddingHorizontal: spacing.md,
+    paddingBottom: spacing.md,
+    borderTopWidth: 1,
+    borderTopColor: colors.border.divider,
+    paddingTop: spacing.sm,
     gap: spacing.sm,
   },
-  contactName: {
-    flexShrink: 1,
-    fontFamily: fonts.inter.semibold,
-    fontSize: 16,
-    color: colors.text.heading,
-  },
-  flatLabel: {
-    fontFamily: fonts.inter.semibold,
-    fontSize: 16,
-    color: colors.text.heading,
-  },
-  contactIconBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: radius.full,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surface.background,
-    borderWidth: 1,
-    borderColor: colors.border.default,
-  },
-  contactIconBtnMuted: { opacity: 0.7 },
-  sectionTitle: {
+  boxRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 28 },
+  boxCode: {
+    flex: 1,
     fontFamily: fonts.inter.semibold,
     fontSize: 14,
     color: colors.text.heading,
-    marginBottom: spacing.sm,
   },
-  reviewHeader: {
+  boxAttached: {
+    fontFamily: fonts.inter.semibold,
+    fontSize: 12,
+    color: colors.status.success.foreground,
+  },
+  reviewLine: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: spacing.sm,
   },
-  reviewTitle: {
-    flex: 1,
-    marginBottom: 0,
-  },
   shareBtn: {
-    width: 40,
-    height: 40,
+    width: 32,
+    height: 32,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  scanResultWrap: { marginTop: spacing.md },
+  scanResultWrap: {
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.xs,
+    paddingBottom: spacing.md,
+  },
   emptyCatalog: {
     fontFamily: fonts.inter.regular,
     fontSize: 13,
     color: colors.text.muted,
     marginTop: spacing.sm,
-  },
-  estimateBanner: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing.sm,
-    backgroundColor: colors.status.info.background,
-    borderRadius: radius.md,
-    padding: spacing.md,
-    marginBottom: spacing.md,
-  },
-  estimateBannerText: {
-    flex: 1,
-    fontFamily: fonts.inter.regular,
-    fontSize: 13,
-    lineHeight: 18,
-    color: colors.status.info.text,
   },
   row: {
     flexDirection: 'row',
@@ -1120,21 +1094,17 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   footer: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
     padding: spacing.lg,
     backgroundColor: colors.surface.background,
     borderTopWidth: 1,
     borderTopColor: colors.border.divider,
     gap: spacing.sm,
   },
+  footerRow: { flexDirection: 'row', gap: spacing.sm },
   totalLabel: {
     fontFamily: fonts.inter.medium,
     fontSize: 13,
     color: colors.text.secondary,
-    marginBottom: spacing.sm,
     textAlign: 'center',
   },
   tomorrowRow: {
@@ -1143,7 +1113,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: spacing.sm,
     minHeight: 44,
-    marginBottom: spacing.sm,
   },
   tomorrowLabel: {
     fontFamily: fonts.inter.medium,
@@ -1151,6 +1120,7 @@ const styles = StyleSheet.create({
     color: colors.text.heading,
   },
   scanBtn: {
+    flex: 1,
     backgroundColor: colors.brand.primary,
     borderRadius: radius.lg,
     paddingVertical: spacing.md,
@@ -1159,24 +1129,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: spacing.sm,
   },
-  continueBtn: {
-    backgroundColor: colors.surface.elevated,
-    borderRadius: radius.lg,
-    paddingVertical: spacing.md,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: colors.brand.primary,
-  },
-  continueText: {
-    fontFamily: fonts.poppins.semibold,
-    fontSize: 16,
-    color: colors.brand.primary,
-  },
   confirmBtn: {
-    backgroundColor: colors.brand.primary,
+    flex: 1,
+    backgroundColor: colors.status.success.foreground,
     borderRadius: radius.lg,
     paddingVertical: spacing.md,
     alignItems: 'center',
+    justifyContent: 'center',
   },
   confirmDisabled: { opacity: 0.6 },
   confirmText: { fontFamily: fonts.poppins.semibold, fontSize: 16, color: colors.brand.onPrimary },

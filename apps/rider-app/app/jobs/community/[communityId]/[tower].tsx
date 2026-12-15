@@ -16,6 +16,13 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import {
+  listServiceLineChoices,
+  normalizeGarmentCategory,
+  normalizeServiceLine,
+  serviceLineLabel,
+} from '@ironcloud/db';
+
 import { colors, radius, spacing, typographyScale } from '@ironcloud/ui';
 
 import { FailStopButton } from '../../../../src/features/jobs/components/FailStopButton';
@@ -25,7 +32,102 @@ import { formatPickupShareText } from '../../../../src/features/jobs/shareCollec
 import {
   getFlatJobs,
   type FlatJob,
+  type JobItemSummary,
 } from '../../../../src/features/jobs/services/jobs.service';
+
+const PREVIEW_GARMENT_LINES = 4;
+
+type ListLine = {
+  key: string;
+  quantity: number;
+  garmentName: string;
+  subcategory: string | null;
+};
+
+type ListGroup = {
+  key: string;
+  title: string | null;
+  lines: ListLine[];
+};
+
+function groupOrderListItems(items: JobItemSummary[], fromEstimate: boolean): ListGroup[] {
+  if (fromEstimate) {
+    return [
+      {
+        key: 'estimate',
+        title: null,
+        lines: items
+          .filter((item) => item.quantity > 0)
+          .map((item, index) => ({
+            key: `estimate-${item.name}-${index}`,
+            quantity: item.quantity,
+            garmentName: item.name,
+            subcategory: null,
+          })),
+      },
+    ];
+  }
+
+  const byService = new Map<
+    string,
+    Map<string, { garmentName: string; subcategory: string; quantity: number }>
+  >();
+
+  for (const item of items) {
+    if (item.quantity <= 0) continue;
+    const serviceId = normalizeServiceLine(item.serviceLine);
+    const garmentName = (item.garmentName || item.name || 'Garment').trim() || 'Garment';
+    const subcategory = normalizeGarmentCategory(item.garmentCategory);
+    const mergeKey = `${garmentName.toLowerCase()}\0${subcategory.toLowerCase()}`;
+    let lines = byService.get(serviceId);
+    if (!lines) {
+      lines = new Map();
+      byService.set(serviceId, lines);
+    }
+    const current = lines.get(mergeKey);
+    if (current) {
+      current.quantity += item.quantity;
+      continue;
+    }
+    lines.set(mergeKey, { garmentName, subcategory, quantity: item.quantity });
+  }
+
+  return listServiceLineChoices(byService.keys(), false).map((serviceId) => {
+    const merged = [...(byService.get(serviceId)?.values() ?? [])].sort((a, b) => {
+      const byName = a.garmentName.localeCompare(b.garmentName);
+      if (byName !== 0) return byName;
+      return a.subcategory.localeCompare(b.subcategory);
+    });
+    return {
+      key: serviceId,
+      title: serviceLineLabel(serviceId),
+      lines: merged.map((line) => ({
+        key: `${serviceId}-${line.garmentName}-${line.subcategory}`,
+        quantity: line.quantity,
+        garmentName: line.garmentName,
+        subcategory: line.subcategory,
+      })),
+    };
+  });
+}
+
+function garmentLineCount(groups: ListGroup[]): number {
+  return groups.reduce((sum, group) => sum + group.lines.length, 0);
+}
+
+function previewGroups(groups: ListGroup[], expanded: boolean): ListGroup[] {
+  if (expanded) return groups;
+  let remaining = PREVIEW_GARMENT_LINES;
+  const visible: ListGroup[] = [];
+  for (const group of groups) {
+    if (remaining <= 0) break;
+    const lines = group.lines.slice(0, remaining);
+    remaining -= lines.length;
+    if (lines.length === 0) continue;
+    visible.push({ ...group, lines });
+  }
+  return visible;
+}
 
 function actionLabel(state: FlatJob['buttonState'], dayOffset: number) {
   if (dayOffset > 0 && (state === 'collect' || state === 'deliver')) {
@@ -69,10 +171,11 @@ function telHref(phone: string | null | undefined): string | null {
 
 export default function FlatListScreen() {
   const router = useRouter();
-  const { communityId, tower, day } = useLocalSearchParams<{
+  const { communityId, tower, day, communityName } = useLocalSearchParams<{
     communityId: string;
     tower: string;
     day?: string;
+    communityName?: string;
   }>();
   const dayOffset = Number(day ?? 0);
   const [loading, setLoading] = useState(true);
@@ -80,6 +183,7 @@ export default function FlatListScreen() {
   const [flats, setFlats] = useState<FlatJob[]>([]);
   const [resumingOrderId, setResumingOrderId] = useState<string | null>(null);
   const [expandedItems, setExpandedItems] = useState<Record<string, boolean>>({});
+  const [openDetails, setOpenDetails] = useState<Record<string, boolean>>({});
   const hasLoadedRef = useRef(false);
 
   const load = useCallback(async (force = false) => {
@@ -113,6 +217,8 @@ export default function FlatListScreen() {
         orderId: flat.orderId,
         communityId: flat.communityId,
         flat: flat.flatNumber,
+        tower: typeof tower === 'string' ? tower : flat.tower,
+        day: String(dayOffset),
         ...(editMode ? { mode: 'edit' } : {}),
       },
     });
@@ -178,6 +284,13 @@ export default function FlatListScreen() {
     }));
   };
 
+  const toggleDetails = (jobId: string) => {
+    setOpenDetails((current) => ({
+      ...current,
+      [jobId]: !current[jobId],
+    }));
+  };
+
   const callCustomer = async (phone: string | null) => {
     const href = telHref(phone);
     if (!href) return;
@@ -208,7 +321,25 @@ export default function FlatListScreen() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.header}>
-        <Pressable style={styles.back} onPress={() => router.back()}>
+        <Pressable
+          style={styles.back}
+          onPress={() => {
+            const community = Array.isArray(communityId) ? communityId[0] : communityId;
+            const name = Array.isArray(communityName) ? communityName[0] : communityName;
+            if (!community) {
+              router.replace('/(tabs)/home');
+              return;
+            }
+            router.replace({
+              pathname: '/jobs/community/[communityId]',
+              params: {
+                communityId: community,
+                day: String(dayOffset),
+                ...(name ? { communityName: name } : {}),
+              },
+            });
+          }}
+        >
           <MaterialCommunityIcons name="arrow-left" size={24} color={colors.icon.primary} />
         </Pressable>
         <Text style={styles.title}>Tower {decodeURIComponent(tower || '')}</Text>
@@ -254,6 +385,14 @@ export default function FlatListScreen() {
             const canShareItems = !flat.itemsFromEstimate && flat.itemSummary.length > 0;
             const amountLabel = orderAmountLabel(flat);
             const hasItems = flat.itemSummary.length > 0;
+            const itemGroups = groupOrderListItems(flat.itemSummary, flat.itemsFromEstimate);
+            const hiddenLineCount = Math.max(
+              0,
+              garmentLineCount(itemGroups) - PREVIEW_GARMENT_LINES,
+            );
+            const visibleGroups = previewGroups(itemGroups, Boolean(expandedItems[flat.jobId]));
+            const detailsOpen = Boolean(openDetails[flat.jobId]);
+            const canOpenDetails = hasItems || Boolean(flat.orderNumber) || canShareItems;
 
             return (
               <View
@@ -261,51 +400,34 @@ export default function FlatListScreen() {
                 style={[styles.card, isPickup ? styles.cardPickup : styles.cardDelivery]}
               >
                 <View style={styles.cardTop}>
-                  <View style={styles.cardMeta}>
-                    <View style={styles.nameRow}>
-                      <Text style={styles.customerName} numberOfLines={2}>
-                        {flat.customerName || 'Name not available'}
+                  <View style={styles.identity}>
+                    <View style={styles.flatRow}>
+                      <Text style={styles.flatLabel} numberOfLines={1}>
+                        Flat {flat.flatNumber}
                       </Text>
                       <Pressable
-                        style={[
-                          styles.contactIconBtn,
-                          !canCall && styles.contactIconBtnMuted,
-                        ]}
+                        style={[styles.iconBtn, !canCall && styles.iconBtnMuted]}
                         onPress={() => void callCustomer(flat.customerPhone)}
                         disabled={!canCall}
                         hitSlop={8}
                         accessibilityRole="button"
-                        accessibilityLabel={
-                          canCall ? 'Call customer' : 'Phone not available'
-                        }
+                        accessibilityLabel={canCall ? 'Call customer' : 'Phone not available'}
                       >
                         <MaterialCommunityIcons
                           name={canCall ? 'phone' : 'phone-outline'}
-                          size={18}
+                          size={16}
                           color={canCall ? colors.brand.primary : colors.icon.secondary}
                         />
-                        </Pressable>
+                      </Pressable>
                       {dayOffset === 0 &&
                       ((flat.jobType === 'pickup' && flat.buttonState === 'collect') ||
                         (flat.jobType === 'delivery' && flat.buttonState === 'deliver')) ? (
                         <NotifyPickupEtaButton orderId={flat.orderId} jobType={flat.jobType} />
                       ) : null}
                     </View>
-                    <Text style={styles.flatLabel}>Flat {flat.flatNumber}</Text>
-                    <Text style={styles.orderId}>#{flat.orderNumber}</Text>
-                    <Text style={[styles.jobType, isPickup ? styles.jobTypePickup : styles.jobTypeDelivery]}>
-                      {isPickup ? 'Pickup' : 'Delivery'}
-                      {flat.garmentCount > 0 ? ` • ${flat.garmentCount} items` : ''}
-                      {flat.itemsFromEstimate ? ' (estimate)' : ''}
+                    <Text style={styles.customerName} numberOfLines={1}>
+                      {flat.customerName || 'Name not available'}
                     </Text>
-                    {canFailPickup ? (
-                      <FailStopButton
-                        compact
-                        orderId={flat.orderId}
-                        jobType="pickup"
-                        onFailed={() => void load(true)}
-                      />
-                    ) : null}
                   </View>
                   <Pressable
                     style={[
@@ -335,79 +457,124 @@ export default function FlatListScreen() {
                   </Pressable>
                 </View>
 
-                {hasItems || amountLabel ? (
+                <View style={styles.factRow}>
+                  <Text style={styles.facts} numberOfLines={1}>
+                    <Text style={isPickup ? styles.factPickup : styles.factDelivery}>
+                      {isPickup ? 'Pickup' : 'Delivery'}
+                    </Text>
+                    {flat.garmentCount > 0 ? (
+                      <Text style={styles.factQuiet}>
+                        {' · '}
+                        {flat.garmentCount} {flat.garmentCount === 1 ? 'item' : 'items'}
+                      </Text>
+                    ) : null}
+                    {flat.itemsFromEstimate ? <Text style={styles.factQuiet}> · Estimate</Text> : null}
+                    {amountLabel ? <Text style={styles.factAmount}> · {amountLabel}</Text> : null}
+                  </Text>
+                  <View style={styles.iconCluster}>
+                    {canOpenDetails ? (
+                      <Pressable
+                        style={styles.iconBtn}
+                        onPress={() => toggleDetails(flat.jobId)}
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded: detailsOpen }}
+                        accessibilityLabel={detailsOpen ? 'Hide details' : 'More details'}
+                      >
+                        <MaterialCommunityIcons
+                          name={detailsOpen ? 'chevron-up' : 'chevron-down'}
+                          size={18}
+                          color={colors.text.secondary}
+                        />
+                      </Pressable>
+                    ) : null}
+                  </View>
+                </View>
+                {canFailPickup ? (
+                  <FailStopButton
+                    compact
+                    orderId={flat.orderId}
+                    jobType="pickup"
+                    onFailed={() => void load(true)}
+                  />
+                ) : null}
+
+                {detailsOpen && (flat.orderNumber || canShareItems) ? (
+                  <View style={styles.detailsRow}>
+                    {flat.orderNumber ? (
+                      <Text style={styles.detailsOrder} numberOfLines={1}>
+                        #{flat.orderNumber}
+                      </Text>
+                    ) : null}
+                    {canShareItems ? (
+                      <Pressable
+                        style={styles.shareAction}
+                        onPress={() => shareCollectedItems(flat)}
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel="Share collected garments"
+                      >
+                        <MaterialCommunityIcons
+                          name="share-variant-outline"
+                          size={16}
+                          color={colors.brand.primary}
+                        />
+                        <Text style={styles.shareLabel}>Share</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                ) : null}
+                {detailsOpen && hasItems ? (
                   <View style={styles.itemsBlock}>
-                    <View style={styles.itemsRow}>
-                      <View style={styles.itemsList}>
-                        {hasItems ? (
-                          <>
-                            {(expandedItems[flat.jobId]
-                              ? flat.itemSummary
-                              : flat.itemSummary.slice(0, 4)
-                            ).map((item, index) => (
-                              <Text key={`${item.name}-${index}`} style={styles.itemLine}>
-                                {item.quantity}× {item.name}
-                              </Text>
-                            ))}
-                            {flat.itemSummary.length > 4 ? (
-                              <Pressable
-                                onPress={() => toggleItemList(flat.jobId)}
-                                hitSlop={8}
-                                accessibilityRole="button"
-                                accessibilityState={{ expanded: Boolean(expandedItems[flat.jobId]) }}
-                                accessibilityLabel={
-                                  expandedItems[flat.jobId]
-                                    ? 'Show fewer items'
-                                    : `Show ${flat.itemSummary.length - 4} more items`
-                                }
-                              >
-                                <Text style={styles.itemMore}>
-                                  {expandedItems[flat.jobId]
-                                    ? 'Show less'
-                                    : `+${flat.itemSummary.length - 4} more`}
-                                </Text>
-                              </Pressable>
-                            ) : null}
-                          </>
-                        ) : (
-                          <Text style={styles.noItemsHintInline}>
-                            {flat.jobType === 'pickup'
-                              ? 'No estimate yet — set counts when collecting'
-                              : 'No items listed'}
-                          </Text>
-                        )}
-                      </View>
-                      {amountLabel || canShareItems ? (
-                        <View style={styles.itemsSide}>
-                          {amountLabel ? (
-                            <Text style={styles.listAmount}>{amountLabel}</Text>
+                    <View style={styles.itemsList}>
+                      {visibleGroups.map((group, groupIndex) => (
+                        <View
+                          key={group.key}
+                          style={groupIndex > 0 ? styles.serviceGroupNext : styles.serviceGroup}
+                        >
+                          {group.title ? (
+                            <Text style={styles.serviceTitle}>{group.title}</Text>
                           ) : null}
-                          {canShareItems ? (
-                            <Pressable
-                              style={styles.shareBtn}
-                              onPress={() => shareCollectedItems(flat)}
-                              hitSlop={8}
-                              accessibilityRole="button"
-                              accessibilityLabel="Share collected garments"
-                            >
-                              <MaterialCommunityIcons
-                                name="share-variant-outline"
-                                size={18}
-                                color={colors.brand.primary}
-                              />
-                            </Pressable>
-                          ) : null}
+                          {group.lines.map((line) => (
+                            <Text key={line.key} style={styles.itemLine}>
+                              <Text style={styles.itemQty}>{line.quantity}× </Text>
+                              <Text style={styles.itemGarment}>{line.garmentName}</Text>
+                              {line.subcategory ? (
+                                <Text style={styles.itemSub}>.{line.subcategory}</Text>
+                              ) : null}
+                            </Text>
+                          ))}
                         </View>
+                      ))}
+                      {hiddenLineCount > 0 ? (
+                        <Pressable
+                          onPress={() => toggleItemList(flat.jobId)}
+                          hitSlop={8}
+                          accessibilityRole="button"
+                          accessibilityState={{ expanded: Boolean(expandedItems[flat.jobId]) }}
+                          accessibilityLabel={
+                            expandedItems[flat.jobId]
+                              ? 'Show fewer items'
+                              : `Show ${hiddenLineCount} more items`
+                          }
+                        >
+                          <Text style={styles.itemMore}>
+                            {expandedItems[flat.jobId]
+                              ? 'Show less'
+                              : `+${hiddenLineCount} more`}
+                          </Text>
+                        </Pressable>
                       ) : null}
                     </View>
                   </View>
-                ) : (
+                ) : null}
+                {detailsOpen && !hasItems ? (
                   <Text style={styles.noItemsHint}>
                     {flat.jobType === 'pickup'
                       ? 'No estimate yet — set counts when collecting'
                       : 'No items listed'}
                   </Text>
-                )}
+                ) : null}
 
                 {flat.specialInstructions ? (
                   <Text style={styles.instructions} numberOfLines={2}>
@@ -446,41 +613,87 @@ const styles = StyleSheet.create({
   card: {
     backgroundColor: colors.surface.elevated,
     borderRadius: radius.lg,
-    padding: spacing.lg,
+    padding: spacing.md,
     marginBottom: spacing.md,
     borderWidth: 1,
     borderColor: colors.border.default,
   },
   cardPickup: {
-    backgroundColor: colors.brand.accentMuted,
-    borderLeftWidth: 4,
+    borderLeftWidth: 3,
     borderLeftColor: colors.brand.accent,
   },
   cardDelivery: {
-    backgroundColor: colors.status.success.background,
-    borderLeftWidth: 4,
+    borderLeftWidth: 3,
     borderLeftColor: colors.status.success.foreground,
   },
-  cardTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: spacing.sm },
-  cardMeta: { flex: 1 },
-  nameRow: {
+  cardTop: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
   },
-  customerName: {
-    flexShrink: 1,
-    fontFamily: fonts.inter.semibold,
-    fontSize: 16,
-    color: colors.text.heading,
+  identity: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  flatRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: spacing.xs,
+    maxWidth: '100%',
   },
   flatLabel: {
-    fontFamily: fonts.inter.semibold,
+    flexShrink: 1,
+    fontFamily: fonts.poppins.semibold,
     fontSize: 16,
+    lineHeight: 20,
     color: colors.text.heading,
-    marginTop: 2,
   },
-  contactIconBtn: {
+  customerName: {
+    fontFamily: fonts.inter.medium,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.text.secondary,
+  },
+  factRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginTop: spacing.sm,
+  },
+  facts: {
+    flex: 1,
+    minWidth: 0,
+    fontFamily: fonts.inter.regular,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.text.secondary,
+  },
+  factPickup: {
+    fontFamily: fonts.inter.semibold,
+    color: colors.brand.accent,
+  },
+  factDelivery: {
+    fontFamily: fonts.inter.semibold,
+    color: colors.status.success.foreground,
+  },
+  factQuiet: {
+    fontFamily: fonts.inter.regular,
+    color: colors.text.secondary,
+  },
+  factAmount: {
+    fontFamily: fonts.inter.semibold,
+    color: colors.text.heading,
+  },
+  iconCluster: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexShrink: 1,
+    minWidth: 0,
+    gap: spacing.xs,
+  },
+  iconBtn: {
     width: 32,
     height: 32,
     borderRadius: radius.full,
@@ -490,46 +703,69 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border.default,
   },
-  contactIconBtnMuted: {
-    opacity: 0.7,
+  iconBtnMuted: { opacity: 0.7 },
+  detailsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginTop: spacing.sm,
   },
-  orderId: { fontFamily: fonts.inter.regular, fontSize: 12, color: colors.brand.accent, marginTop: 2 },
-  jobType: { fontFamily: fonts.inter.regular, fontSize: 12, color: colors.text.muted, marginTop: 2 },
-  jobTypePickup: { color: colors.brand.accent, fontFamily: fonts.inter.semibold },
-  jobTypeDelivery: { color: colors.status.success.foreground, fontFamily: fonts.inter.semibold },
+  detailsOrder: {
+    flex: 1,
+    minWidth: 0,
+    fontFamily: fonts.inter.medium,
+    fontSize: 13,
+    color: colors.text.heading,
+  },
+  shareAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    minHeight: 32,
+    paddingHorizontal: spacing.sm,
+  },
+  shareLabel: {
+    fontFamily: fonts.inter.semibold,
+    fontSize: 13,
+    color: colors.brand.primary,
+  },
   itemsBlock: {
-    marginTop: spacing.md,
+    marginTop: spacing.sm,
     paddingTop: spacing.sm,
     borderTopWidth: 1,
     borderTopColor: colors.border.divider,
   },
-  itemsRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing.sm,
-  },
-  itemsList: { flex: 1, gap: 2 },
-  itemsSide: { alignItems: 'flex-end', gap: spacing.sm },
-  listAmount: {
-    fontFamily: fonts.inter.semibold,
-    fontSize: 14,
-    color: colors.text.heading,
-    textAlign: 'right',
-  },
-  shareBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: radius.full,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surface.background,
-    borderWidth: 1,
-    borderColor: colors.border.default,
+  itemsList: { gap: 2 },
+  serviceGroup: { gap: 2 },
+  serviceGroupNext: { gap: 2, marginTop: spacing.md },
+  serviceTitle: {
+    fontFamily: fonts.poppins.semibold,
+    fontSize: 12,
+    lineHeight: 16,
+    letterSpacing: 0.4,
+    color: colors.text.secondary,
+    marginBottom: 2,
   },
   itemLine: {
     fontFamily: fonts.inter.regular,
     fontSize: 13,
     color: colors.text.primary,
+    lineHeight: 18,
+  },
+  itemQty: {
+    fontFamily: fonts.inter.semibold,
+    fontSize: 13,
+    color: colors.text.heading,
+  },
+  itemGarment: {
+    fontFamily: fonts.inter.medium,
+    fontSize: 13,
+    color: colors.text.primary,
+  },
+  itemSub: {
+    fontFamily: fonts.inter.regular,
+    fontSize: 12,
+    color: colors.text.muted,
   },
   itemMore: {
     fontFamily: fonts.inter.semibold,
@@ -539,12 +775,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   noItemsHint: {
-    marginTop: spacing.sm,
-    fontFamily: fonts.inter.regular,
-    fontSize: 12,
-    color: colors.text.muted,
-  },
-  noItemsHintInline: {
+    marginTop: spacing.xs,
     fontFamily: fonts.inter.regular,
     fontSize: 12,
     color: colors.text.muted,
@@ -556,10 +787,13 @@ const styles = StyleSheet.create({
     color: colors.text.secondary,
   },
   actionButton: {
+    flexShrink: 0,
     backgroundColor: colors.brand.primary,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
     borderRadius: radius.md,
+    minHeight: 32,
+    justifyContent: 'center',
   },
   actionButtonEdit: {
     backgroundColor: colors.surface.background,
