@@ -38,6 +38,8 @@ import { formatCurrency, formatOrderStatus, getOrderStatusBadge } from '@/utils/
 import { Badge } from '@/components/Badge/Badge';
 import type { OrderStatus } from '@ironcloud/db';
 
+import { DeliveryUpiQrCard } from './DeliveryUpiQrCard';
+
 import pageStyles from '@/styles/pages.module.css';
 import styles from './FinancePage.module.css';
 
@@ -227,6 +229,8 @@ export const FinancePage = () => {
       </div>
 
       <div className={styles.tablesStack}>
+        <DeliveryUpiQrCard />
+
         <Card title="Collections in range">
           <Table
             columns={[

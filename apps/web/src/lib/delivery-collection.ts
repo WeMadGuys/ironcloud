@@ -7,6 +7,7 @@ import { getRazorpayClient, getRazorpayEnv } from '@/lib/razorpay';
 type Admin = SupabaseClient<any>;
 
 const QR_TTL_MS = 15 * 60 * 1000;
+const DELIVERY_UPI_QR_SETTINGS_KEY = 'delivery_upi_qr';
 
 export type CollectionStatus = 'pending_qr' | 'paid' | 'cancelled' | 'expired';
 
@@ -448,6 +449,7 @@ function viewOf(
     qrAmount: row.qr_amount,
     qrImageUrl,
     paymentStatus: paid ? 'paid' : 'unpaid',
+    manualScanner: toPaise(row.qr_amount) > 0 && !row.razorpay_qr_id,
   };
 }
 
@@ -460,7 +462,27 @@ export type CollectionView = {
   qrAmount: number;
   qrImageUrl: string | null;
   paymentStatus: 'paid' | 'unpaid';
+  /** True when using the admin-uploaded static UPI QR (not Razorpay). */
+  manualScanner: boolean;
 };
+
+export async function getDeliveryUpiQrUrl(admin: Admin): Promise<string> {
+  const { data, error } = await admin
+    .from('system_settings')
+    .select('value')
+    .eq('key', DELIVERY_UPI_QR_SETTINGS_KEY)
+    .maybeSingle();
+  if (error) throw new DeliveryPaymentError(error.message, 500);
+  const value = asRecord(data?.value);
+  const url = value?.imageUrl;
+  if (typeof url !== 'string' || !url.trim()) {
+    throw new DeliveryPaymentError(
+      'Delivery UPI scanner is not configured. Ask admin to upload it in Finance.',
+      503,
+    );
+  }
+  return url.trim();
+}
 
 async function markPaidFromQr(
   admin: Admin,
@@ -605,44 +627,8 @@ async function continueCollection(
   }
   if (debited.razorpay_qr_id) return syncOpenQr(admin, debited);
 
-  let qr: QrRecord;
-  try {
-    qr = await createQr(order, debited);
-  } catch (err) {
-    await closeCollection(admin, debited.id, 'cancelled', null);
-    if (err instanceof DeliveryPaymentError) throw err;
-    throw new DeliveryPaymentError(errorText(err), 502);
-  }
-
-  const { data: saved, error } = await admin
-    .from('delivery_collections')
-    .update({ razorpay_qr_id: qr.id })
-    .eq('id', debited.id)
-    .eq('status', 'pending_qr')
-    .is('razorpay_qr_id', null)
-    .select('id')
-    .maybeSingle();
-  if (error) {
-    try {
-      await closeQr(qr.id);
-    } catch (closeErr) {
-      console.error('[delivery-collection] close unsaved qr', closeErr);
-    }
-    await closeCollection(admin, debited.id, 'cancelled', null);
-    throw new DeliveryPaymentError(error.message, 500);
-  }
-  if (!saved) {
-    try {
-      await closeQr(qr.id);
-    } catch (closeErr) {
-      console.error('[delivery-collection] close duplicate qr', closeErr);
-    }
-    const fresh = await getCollection(admin, debited.id);
-    if (fresh.razorpay_qr_id) return syncOpenQr(admin, fresh);
-    throw new DeliveryPaymentError('Could not store the scanner.', 500);
-  }
-
-  return viewOf({ ...debited, razorpay_qr_id: qr.id }, false, qr.image_url ?? null);
+  const staticUrl = await getDeliveryUpiQrUrl(admin);
+  return viewOf(debited, false, staticUrl);
 }
 
 async function insertPending(
@@ -695,12 +681,20 @@ export async function quoteDeliveryPayment(admin: Admin, riderId: string, orderI
 
   const pending = await findPending(admin, orderId);
   let qrImageUrl: string | null = null;
-  if (pending?.razorpay_qr_id) {
-    try {
-      const qr = await qrApi().fetch(pending.razorpay_qr_id);
-      qrImageUrl = qr.image_url ?? null;
-    } catch (err) {
-      console.error('[delivery-collection] quote qr image', err);
+  if (pending && toPaise(pending.qr_amount) > 0) {
+    if (pending.razorpay_qr_id) {
+      try {
+        const qr = await qrApi().fetch(pending.razorpay_qr_id);
+        qrImageUrl = qr.image_url ?? null;
+      } catch (err) {
+        console.error('[delivery-collection] quote qr image', err);
+      }
+    } else {
+      try {
+        qrImageUrl = await getDeliveryUpiQrUrl(admin);
+      } catch (err) {
+        console.error('[delivery-collection] quote static qr', err);
+      }
     }
   }
 
@@ -714,6 +708,7 @@ export async function quoteDeliveryPayment(admin: Admin, riderId: string, orderI
           walletAmount: pending.wallet_amount,
           qrAmount: pending.qr_amount,
           qrImageUrl,
+          manualScanner: toPaise(pending.qr_amount) > 0 && !pending.razorpay_qr_id,
         }
       : null,
   };
@@ -748,6 +743,7 @@ export async function startDeliveryPayment(
       qrAmount: 0,
       qrImageUrl: null,
       paymentStatus: 'paid',
+      manualScanner: false,
     };
   }
   if (toPaise(order.total_amount) <= 0) {
@@ -765,6 +761,7 @@ export async function startDeliveryPayment(
       qrAmount: 0,
       qrImageUrl: null,
       paymentStatus: 'paid',
+      manualScanner: false,
     };
   }
 
@@ -787,11 +784,6 @@ export async function startDeliveryPayment(
       { remainder: split.qrAmount, walletBalance: balance, totalAmount: order.total_amount },
     );
   }
-  if (split.qrAmount >= 1 && getRazorpayEnv().missing.length) {
-    const missing = getRazorpayEnv().missing.join(', ');
-    throw new DeliveryPaymentError(`Missing env: ${missing}`, 500);
-  }
-
   const inserted = await insertPending(admin, order, riderId, split.walletAmount, split.qrAmount);
   if (!inserted.created) return continueCollection(admin, order, inserted.row);
 
@@ -836,6 +828,57 @@ export async function statusDeliveryPayment(
   }
   if (!row.razorpay_qr_id) return viewOf(row, false, null);
   return syncOpenQr(admin, row);
+}
+
+export async function confirmManualScannerPayment(
+  admin: Admin,
+  riderId: string,
+  orderId: string,
+  collectionId: string,
+): Promise<CollectionView> {
+  const { order, row } = await ownedCollection(admin, riderId, orderId, collectionId);
+
+  if (row.status === 'paid') {
+    await ensureOrderPaid(admin, row);
+    let imageUrl: string | null = null;
+    if (toPaise(row.qr_amount) > 0) {
+      try {
+        imageUrl = await getDeliveryUpiQrUrl(admin);
+      } catch {
+        imageUrl = null;
+      }
+    }
+    return viewOf(row, true, imageUrl);
+  }
+
+  if (row.status !== 'pending_qr') {
+    throw new DeliveryPaymentError('This payment session is no longer open.', 409);
+  }
+
+  if (toPaise(row.qr_amount) <= 0) {
+    return finishWalletOnly(admin, row);
+  }
+
+  if (row.razorpay_qr_id) {
+    const synced = await syncOpenQr(admin, row);
+    if (synced.paid) return synced;
+    try {
+      await closeQr(row.razorpay_qr_id);
+    } catch (err) {
+      throw new DeliveryPaymentError(
+        `Could not close the scanner. ${errorText(err)}`,
+        502,
+      );
+    }
+  }
+
+  const debited =
+    toPaise(row.wallet_amount) > 0
+      ? await ensureWalletDebited(admin, row, order.customer_id)
+      : row;
+
+  const staticUrl = await getDeliveryUpiQrUrl(admin);
+  return markPaidFromQr(admin, debited, `manual_${debited.id}`, staticUrl);
 }
 
 export async function cancelDeliveryPayment(

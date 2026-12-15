@@ -11,6 +11,7 @@ export type DeliveryQuote = {
     walletAmount: number;
     qrAmount: number;
     qrImageUrl: string | null;
+    manualScanner: boolean;
   } | null;
 };
 
@@ -23,6 +24,7 @@ export type DeliveryCollectionResult = {
   qrAmount: number;
   qrImageUrl: string | null;
   paymentStatus: 'paid' | 'unpaid';
+  manualScanner: boolean;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -60,6 +62,7 @@ function parseCollection(value: unknown): DeliveryCollectionResult {
     qrAmount: asMoney(row.qrAmount),
     qrImageUrl: typeof row.qrImageUrl === 'string' ? row.qrImageUrl : null,
     paymentStatus: row.paymentStatus === 'paid' || row.paid === true ? 'paid' : 'unpaid',
+    manualScanner: row.manualScanner === true,
   };
 }
 
@@ -113,6 +116,7 @@ export async function quoteDeliveryPayment(orderId: string): Promise<DeliveryQuo
           walletAmount: asMoney(pending.walletAmount),
           qrAmount: asMoney(pending.qrAmount),
           qrImageUrl: typeof pending.qrImageUrl === 'string' ? pending.qrImageUrl : null,
+          manualScanner: pending.manualScanner === true,
         }
       : null,
   };
@@ -143,5 +147,14 @@ export async function cancelDeliveryPayment(
 ): Promise<DeliveryCollectionResult> {
   return parseCollection(
     await post('/api/booking/delivery-payment/cancel', { orderId, collectionId }),
+  );
+}
+
+export async function confirmDeliveryPayment(
+  orderId: string,
+  collectionId: string,
+): Promise<DeliveryCollectionResult> {
+  return parseCollection(
+    await post('/api/booking/delivery-payment/confirm', { orderId, collectionId }),
   );
 }

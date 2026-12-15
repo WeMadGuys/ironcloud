@@ -596,6 +596,93 @@ export const resolveFinanceRange = (
   customTo: string,
 ): DateRange => resolveOrderDateRange(preset, customFrom, customTo);
 
+const FINANCE_ASSETS_BUCKET = 'finance-assets';
+const DELIVERY_UPI_QR_KEY = 'delivery_upi_qr';
+const MAX_QR_BYTES = 5 * 1024 * 1024;
+const ALLOWED_QR_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+function extensionForMime(mime: string): string {
+  if (mime === 'image/png') return 'png';
+  if (mime === 'image/webp') return 'webp';
+  return 'jpg';
+}
+
+export async function fetchDeliveryUpiQr(): Promise<string | null> {
+  const supabase = getSupabase();
+  const { data, error } = await supabase
+    .from('system_settings')
+    .select('value')
+    .eq('key', DELIVERY_UPI_QR_KEY)
+    .maybeSingle();
+
+  if (error) {
+    console.error('[finance] delivery_upi_qr', error.message);
+    return null;
+  }
+
+  const value = data?.value as { imageUrl?: string } | null;
+  const url = typeof value?.imageUrl === 'string' ? value.imageUrl.trim() : '';
+  return url || null;
+}
+
+export async function saveDeliveryUpiQr(imageUrl: string): Promise<void> {
+  const supabase = getSupabase();
+  const {
+    data: { user },
+    error: userError,
+  } = await supabase.auth.getUser();
+  if (userError || !user) {
+    throw new Error('Please sign in again to save settings');
+  }
+
+  const { error } = await supabase.from('system_settings').upsert({
+    key: DELIVERY_UPI_QR_KEY,
+    value: { imageUrl },
+    updated_by: user.id,
+    updated_at: new Date().toISOString(),
+  });
+
+  if (error) throw new Error(error.message);
+}
+
+/** Upload a delivery UPI QR image and persist its public URL in system_settings. */
+export async function uploadDeliveryUpiQr(file: File): Promise<string> {
+  if (!ALLOWED_QR_TYPES.has(file.type)) {
+    throw new Error('Use a JPEG, PNG, or WebP image');
+  }
+  if (file.size > MAX_QR_BYTES) {
+    throw new Error('Image must be 5 MB or smaller');
+  }
+
+  const supabase = getSupabase();
+  const {
+    data: { user },
+    error: userError,
+  } = await supabase.auth.getUser();
+  if (userError || !user) {
+    throw new Error('Please sign in again to upload images');
+  }
+
+  const ext = extensionForMime(file.type);
+  const path = `delivery-upi/${user.id}/${Date.now()}.${ext}`;
+
+  const { error: uploadError } = await supabase.storage
+    .from(FINANCE_ASSETS_BUCKET)
+    .upload(path, file, {
+      contentType: file.type,
+      upsert: false,
+    });
+
+  if (uploadError) {
+    throw new Error(uploadError.message);
+  }
+
+  const { data: urlData } = supabase.storage.from(FINANCE_ASSETS_BUCKET).getPublicUrl(path);
+  const imageUrl = `${urlData.publicUrl}?v=${Date.now()}`;
+  await saveDeliveryUpiQr(imageUrl);
+  return imageUrl;
+}
+
 export const exportCollectionsCSV = (rows: FinanceCollectionRow[]): string => {
   const header = 'Order Number,Wallet,QR,Total,Paid At\n';
   const body = rows

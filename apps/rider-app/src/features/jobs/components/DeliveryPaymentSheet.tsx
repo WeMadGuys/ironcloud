@@ -22,6 +22,7 @@ import { colors, radius, spacing, typographyScale } from '@ironcloud/ui';
 
 import {
   cancelDeliveryPayment,
+  confirmDeliveryPayment,
   pollDeliveryPayment,
   quoteDeliveryPayment,
   startDeliveryPayment,
@@ -41,6 +42,7 @@ type Session = {
   walletAmount: number;
   qrAmount: number;
   qrImageUrl: string | null;
+  manualScanner: boolean;
 };
 
 const { fontFamily } = typographyScale;
@@ -120,12 +122,13 @@ export function DeliveryPaymentSheet({ visible, orderId, onClose, onPaid }: Prop
         }
 
         if (quote.pending?.id) {
-          if (quote.pending.qrAmount > 0 && quote.pending.qrImageUrl) {
+          if (quote.pending.qrAmount > 0) {
             setSession({
               id: quote.pending.id,
               walletAmount: quote.pending.walletAmount,
               qrAmount: quote.pending.qrAmount,
               qrImageUrl: quote.pending.qrImageUrl,
+              manualScanner: quote.pending.manualScanner,
             });
             setQuoteReady(true);
             setPhase('qr');
@@ -149,6 +152,7 @@ export function DeliveryPaymentSheet({ visible, orderId, onClose, onPaid }: Prop
             walletAmount: started.walletAmount,
             qrAmount: started.qrAmount,
             qrImageUrl: started.qrImageUrl,
+            manualScanner: started.manualScanner,
           });
           setQuoteReady(true);
           setPhase('qr');
@@ -175,7 +179,7 @@ export function DeliveryPaymentSheet({ visible, orderId, onClose, onPaid }: Prop
   }, [visible, orderId, reloadKey]);
 
   useEffect(() => {
-    if (!visible || phase !== 'qr' || !session?.id) return;
+    if (!visible || phase !== 'qr' || !session?.id || session.manualScanner) return;
     let stopped = false;
 
     const tick = async () => {
@@ -219,7 +223,7 @@ export function DeliveryPaymentSheet({ visible, orderId, onClose, onPaid }: Prop
       clearInterval(timer);
       subscription.remove();
     };
-  }, [visible, phase, session?.id, orderId]);
+  }, [visible, phase, session?.id, session?.manualScanner, orderId]);
 
   const split = previewSplit(total, balance, useWallet && balance > 0);
   const scannerTooSmall = split.qrAmount > 0 && split.qrAmount < 1;
@@ -259,10 +263,28 @@ export function DeliveryPaymentSheet({ visible, orderId, onClose, onPaid }: Prop
         walletAmount: result.walletAmount,
         qrAmount: result.qrAmount,
         qrImageUrl: result.qrImageUrl,
+        manualScanner: result.manualScanner,
       });
       setPhase('qr');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not start payment');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmAmountPaid = async () => {
+    if (!session?.id) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await confirmDeliveryPayment(orderId, session.id);
+      if (!result.paid) {
+        throw new Error('Payment was not recorded. Try again.');
+      }
+      await completePaid();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not confirm payment');
     } finally {
       setBusy(false);
     }
@@ -348,14 +370,17 @@ export function DeliveryPaymentSheet({ visible, orderId, onClose, onPaid }: Prop
           </View>
         ) : phase === 'qr' && session ? (
           <ScrollView style={styles.fill} contentContainerStyle={styles.body}>
-            <Text style={styles.due}>Scanner {formatRupee(session.qrAmount)}</Text>
+            <Text style={styles.due}>Pay {formatRupee(session.qrAmount)}</Text>
             {session.walletAmount > 0 ? (
               <Text style={styles.hint}>
-                Wallet {formatRupee(session.walletAmount)} is already applied. The customer scans
-                this code for the rest.
+                Wallet {formatRupee(session.walletAmount)} is already applied. Collect{' '}
+                {formatRupee(session.qrAmount)} via UPI.
               </Text>
             ) : (
-              <Text style={styles.hint}>Ask the customer to scan this code in any UPI app.</Text>
+              <Text style={styles.hint}>
+                Ask the customer to pay {formatRupee(session.qrAmount)} in any UPI app using this
+                code.
+              </Text>
             )}
             {session.qrImageUrl ? (
               <Image
@@ -367,7 +392,13 @@ export function DeliveryPaymentSheet({ visible, orderId, onClose, onPaid }: Prop
             ) : (
               <ActivityIndicator style={styles.loader} color={colors.brand.primary} />
             )}
-            <Text style={styles.waiting}>Waiting for payment…</Text>
+            {session.manualScanner ? (
+              <Text style={styles.hint}>
+                When payment is received, tap Amount paid below to record it and finish delivery.
+              </Text>
+            ) : (
+              <Text style={styles.waiting}>Waiting for payment…</Text>
+            )}
           </ScrollView>
         ) : (
           <ScrollView style={styles.fill} contentContainerStyle={styles.body}>
@@ -440,17 +471,32 @@ export function DeliveryPaymentSheet({ visible, orderId, onClose, onPaid }: Prop
               )}
             </Pressable>
           ) : phase === 'qr' ? (
-            <Pressable
-              style={[styles.secondary, busy && styles.disabled]}
-              onPress={() => void cancelScanner()}
-              disabled={busy}
-            >
-              {busy ? (
-                <ActivityIndicator color={colors.text.heading} />
-              ) : (
-                <Text style={styles.secondaryText}>Change method</Text>
-              )}
-            </Pressable>
+            <>
+              {session?.manualScanner ? (
+                <Pressable
+                  style={[styles.primary, busy && styles.disabled]}
+                  onPress={() => void confirmAmountPaid()}
+                  disabled={busy}
+                >
+                  {busy ? (
+                    <ActivityIndicator color={colors.brand.onPrimary} />
+                  ) : (
+                    <Text style={styles.primaryText}>Amount paid</Text>
+                  )}
+                </Pressable>
+              ) : null}
+              <Pressable
+                style={[styles.secondary, busy && styles.disabled]}
+                onPress={() => void cancelScanner()}
+                disabled={busy}
+              >
+                {busy ? (
+                  <ActivityIndicator color={colors.text.heading} />
+                ) : (
+                  <Text style={styles.secondaryText}>Change method</Text>
+                )}
+              </Pressable>
+            </>
           ) : phase === 'choose' && !quoteReady ? (
             <Pressable style={styles.primary} onPress={() => setReloadKey((key) => key + 1)}>
               <Text style={styles.primaryText}>Try again</Text>
