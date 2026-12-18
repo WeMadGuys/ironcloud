@@ -1,5 +1,7 @@
-import { PartnerDetailPage } from '@/features/partners/components/PartnerDetailPage';
+import { redirect } from 'next/navigation';
+
+import { ADMIN_ROUTES } from '@/constants/routes';
 
 export default function PartnerDetailRoute() {
-  return <PartnerDetailPage />;
+  redirect(ADMIN_ROUTES.dashboard);
 }

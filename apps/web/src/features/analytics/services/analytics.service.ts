@@ -23,7 +23,6 @@ export type AnalyticsMonthOrder = {
 
 export type AnalyticsOverviewCounts = {
   totalCustomers: number;
-  totalPartners: number;
   totalRiders: number;
 };
 
@@ -88,7 +87,6 @@ export const summarizeAnalyticsOverview = (
     wau: wau.size,
     mau: mau.size,
     totalCustomers: counts.totalCustomers,
-    totalPartners: counts.totalPartners,
     totalRiders: counts.totalRiders,
     totalOrders,
     revenue,
@@ -124,21 +122,19 @@ export const fetchAnalyticsOverview = async (date: Date) => {
   monthStart.setDate(monthStart.getDate() - 30);
   monthStart.setHours(0, 0, 0, 0);
 
-  const [ordersMonth, customers, partners, riders] = await Promise.all([
+  const [ordersMonth, customers, riders] = await Promise.all([
     supabase
       .from('orders')
       .select('customer_id, total_amount, created_at, status')
       .gte('created_at', monthStart.toISOString())
       .lte('created_at', dayEnd),
     supabase.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'customer'),
-    supabase.from('partners').select('id', { count: 'exact', head: true }),
     supabase.from('riders').select('id', { count: 'exact', head: true }),
   ]);
 
   return {
     orders: (ordersMonth.data ?? []) as AnalyticsMonthOrder[],
     totalCustomers: customers.count ?? 0,
-    totalPartners: partners.count ?? 0,
     totalRiders: riders.count ?? 0,
   };
 };

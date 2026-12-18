@@ -15,7 +15,6 @@ export type DashboardKPIs = {
   revenueToday: number;
   walletBalance: number;
   activeCustomers: number;
-  activePartners: number;
   activeRiders: number;
   trends: Record<string, { value: number; previous: number }>;
 };
@@ -258,42 +257,6 @@ function debitAmount(row: OrderDebitRow): number {
   return Math.abs(Number(row.amount ?? 0));
 }
 
-async function orderIdsInRange(
-  range: DateRange,
-  communityId?: string,
-  ignoreCancelled = false,
-): Promise<string[]> {
-  const rows = await fetchActiveOrdersInRange(range, 'id, status', communityId);
-  return rows
-    .filter((row) => includeOrder(String(row.status ?? ''), ignoreCancelled))
-    .map((row) => String(row.id));
-}
-
-async function partnerIdsForOrders(orderIds: string[]): Promise<string[]> {
-  if (orderIds.length === 0) return [];
-  const supabase = getSupabase();
-  const ids = new Set<string>();
-
-  for (let i = 0; i < orderIds.length; i += CUSTOMER_ID_CHUNK) {
-    const chunk = orderIds.slice(i, i + CUSTOMER_ID_CHUNK);
-    const { data, error } = await supabase
-      .from('partner_orders')
-      .select('partner_id')
-      .in('order_id', chunk);
-
-    if (error) {
-      console.error('[dashboard] partner orders', error.message);
-      continue;
-    }
-
-    for (const row of castRows<{ partner_id: string }>(data)) {
-      if (row.partner_id) ids.add(row.partner_id);
-    }
-  }
-
-  return [...ids];
-}
-
 /** Riders with a pickup or delivery job scheduled in the range. */
 async function riderIdsInRange(
   range: DateRange,
@@ -371,7 +334,6 @@ export const fetchDashboardKPIs = async (
     orders.filter((o) => statuses.includes(o.status)).length;
 
   const revenueToday = debitRows.reduce((sum, row) => sum + debitAmount(row), 0);
-  const partnerIds = await partnerIdsForOrders(orders.map((order) => order.id));
 
   const totalToday = orders.length;
 
@@ -384,7 +346,6 @@ export const fetchDashboardKPIs = async (
     revenueToday,
     walletBalance,
     activeCustomers: uniqueCustomers.size,
-    activePartners: partnerIds.length,
     activeRiders: riderIds.length,
     trends: {
       totalOrders: { value: totalToday, previous: totalYesterday },
@@ -561,54 +522,6 @@ export const fetchRecentOrders = async (
     .slice(0, limit);
 };
 
-type PartnerAssignment = {
-  partner_id: string;
-  partners: { name: string; rating_avg: number } | { name: string; rating_avg: number }[] | null;
-};
-
-export const fetchTopPartners = async (
-  range: DateRange,
-  limit = 5,
-  communityId?: string,
-  ignoreCancelled = false,
-) => {
-  const orderIds = await orderIdsInRange(range, communityId, ignoreCancelled);
-  if (orderIds.length === 0) return [];
-
-  const supabase = getSupabase();
-  const counts: Record<string, { id: string; name: string; count: number; rating: number }> = {};
-
-  for (let i = 0; i < orderIds.length; i += CUSTOMER_ID_CHUNK) {
-    const chunk = orderIds.slice(i, i + CUSTOMER_ID_CHUNK);
-    const { data, error } = await supabase
-      .from('partner_orders')
-      .select('partner_id, partners(name, rating_avg)')
-      .in('order_id', chunk);
-
-    if (error) {
-      console.error('[dashboard] top partners', error.message);
-      continue;
-    }
-
-    for (const row of castRows<PartnerAssignment>(data)) {
-      const partner = firstEmbed(row.partners);
-      if (!counts[row.partner_id]) {
-        counts[row.partner_id] = {
-          id: row.partner_id,
-          name: partner?.name ?? 'Unknown',
-          count: 0,
-          rating: Number(partner?.rating_avg ?? 0),
-        };
-      }
-      counts[row.partner_id].count += 1;
-    }
-  }
-
-  return Object.values(counts)
-    .sort((a, b) => b.count - a.count)
-    .slice(0, limit);
-};
-
 export const fetchLowWalletUsers = async (
   threshold = 100,
   limit = 5,
@@ -667,7 +580,6 @@ export type DashboardKpiKey =
   | 'revenue'
   | 'walletBalance'
   | 'activeCustomers'
-  | 'activePartners'
   | 'activeRiders';
 
 export const DASHBOARD_KPI_TITLES: Record<DashboardKpiKey, string> = {
@@ -679,7 +591,6 @@ export const DASHBOARD_KPI_TITLES: Record<DashboardKpiKey, string> = {
   revenue: 'Revenue',
   walletBalance: 'Wallet Balance',
   activeCustomers: 'Active Customers',
-  activePartners: 'Active Partners',
   activeRiders: 'Active Riders',
 };
 
@@ -759,13 +670,6 @@ export type DashboardCustomerDetail = {
   order_count: number;
 };
 
-export type DashboardPartnerDetail = {
-  id: string;
-  name: string;
-  rating_avg: number | null;
-  is_active: boolean;
-};
-
 export type DashboardRiderDetail = {
   id: string;
   vehicle_number: string | null;
@@ -779,7 +683,6 @@ export type DashboardKpiDetails =
   | { kind: 'orders'; rows: DashboardOrderDetail[] }
   | { kind: 'wallets'; rows: DashboardWalletDetail[] }
   | { kind: 'customers'; rows: DashboardCustomerDetail[] }
-  | { kind: 'partners'; rows: DashboardPartnerDetail[] }
   | { kind: 'riders'; rows: DashboardRiderDetail[] };
 
 const ORDER_DETAIL_SELECT = `
@@ -814,30 +717,6 @@ function ordersFromDebits(rows: OrderDebitRow[]): DashboardOrderDetail[] {
   return [...byOrder.values()].sort(
     (a, b) => (b.debited_amount ?? 0) - (a.debited_amount ?? 0),
   );
-}
-
-async function fetchPartnersByIds(ids: string[]): Promise<DashboardPartnerDetail[]> {
-  if (ids.length === 0) return [];
-  const supabase = getSupabase();
-  const rows: DashboardPartnerDetail[] = [];
-
-  for (let i = 0; i < ids.length; i += CUSTOMER_ID_CHUNK) {
-    const chunk = ids.slice(i, i + CUSTOMER_ID_CHUNK);
-    const { data, error } = await supabase
-      .from('partners')
-      .select('id, name, rating_avg, is_active')
-      .in('id', chunk);
-
-    if (error) {
-      console.error('[fetchDashboardKpiDetails] partners', error.message);
-      continue;
-    }
-
-    rows.push(...castRows<DashboardPartnerDetail>(data));
-  }
-
-  rows.sort((a, b) => a.name.localeCompare(b.name));
-  return rows.slice(0, 100);
 }
 
 const RIDER_DETAIL_SELECT =
@@ -957,12 +836,6 @@ export const fetchDashboardKpiDetails = async (
     };
   }
 
-  if (kpi === 'activePartners') {
-    const orderIds = await orderIdsInRange(effectiveRange, communityId, ignoreCancelled);
-    const partnerIds = await partnerIdsForOrders(orderIds);
-    return { kind: 'partners', rows: await fetchPartnersByIds(partnerIds) };
-  }
-
   const riderIds = await riderIdsInRange(effectiveRange, communityId, ignoreCancelled);
   return { kind: 'riders', rows: await fetchRidersByIds(riderIds) };
 };
@@ -977,13 +850,12 @@ export const fetchDashboardBundle = async (
     ? range
     : { from: startOfDay(new Date()), to: endOfDay(new Date()) };
 
-  const [kpis, overview, statusDist, topCommunities, topPartners, recentOrders, lowWallet] =
+  const [kpis, overview, statusDist, topCommunities, recentOrders, lowWallet] =
     await Promise.all([
       fetchDashboardKPIs(effectiveRange, communityId, ignoreCancelled),
       fetchOrdersOverview(effectiveRange, communityId, ignoreCancelled),
       fetchOrderStatusDistribution(effectiveRange, communityId, ignoreCancelled),
       fetchTopCommunities(effectiveRange, 5, communityId, ignoreCancelled),
-      fetchTopPartners(effectiveRange, 5, communityId, ignoreCancelled),
       fetchRecentOrders(8, communityId, effectiveRange, ignoreCancelled),
       fetchLowWalletUsers(100, 5, communityId),
     ]);
@@ -993,7 +865,6 @@ export const fetchDashboardBundle = async (
     overview,
     statusDist,
     topCommunities,
-    topPartners,
     recentOrders,
     lowWallet,
   };

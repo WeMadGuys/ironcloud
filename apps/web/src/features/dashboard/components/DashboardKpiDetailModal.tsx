@@ -160,32 +160,6 @@ export const DashboardKpiDetailModal = ({
             keyExtractor={(c) => c.id}
           />
         )
-      ) : data.kind === 'partners' ? (
-        data.rows.length === 0 ? (
-          <EmptyState title="No partners" description="No active partners found." />
-        ) : (
-          <Table
-            columns={[
-              {
-                key: 'name',
-                header: 'Partner',
-                render: (p) => <a href={`/admin/partners/${p.id}`}>{p.name}</a>,
-              },
-              {
-                key: 'rating',
-                header: 'Rating',
-                render: (p) => `★ ${(p.rating_avg ?? 0).toFixed(1)}`,
-              },
-              {
-                key: 'active',
-                header: 'Status',
-                render: (p) => (p.is_active ? 'Active' : 'Inactive'),
-              },
-            ]}
-            data={data.rows}
-            keyExtractor={(p) => p.id}
-          />
-        )
       ) : data.rows.length === 0 ? (
         <EmptyState title="No riders" description="No riders found." />
       ) : (

@@ -117,7 +117,6 @@ export const AnalyticsPage = () => {
       <OtpSendFailuresCard stats={data.otpSendFailures} />
       <Card title="Growth">
         <p>Total Customers: {overview.totalCustomers}</p>
-        <p>Total Partners: {overview.totalPartners}</p>
         <p>Total Riders: {overview.totalRiders}</p>
       </Card>
     </div>

@@ -13,7 +13,6 @@ const PAGE_META: Record<string, { title: string; subtitle?: string }> = {
   [ADMIN_ROUTES.orders]: { title: 'Orders', subtitle: 'Manage and track all orders' },
   [ADMIN_ROUTES.customers]: { title: 'Customers', subtitle: 'Customer profiles and activity' },
   [ADMIN_ROUTES.communities]: { title: 'Communities', subtitle: 'Community management and analytics' },
-  [ADMIN_ROUTES.partners]: { title: 'Partners', subtitle: 'Partner performance and verification' },
   [ADMIN_ROUTES.riders]: { title: 'Riders', subtitle: 'Live rider status and assignments' },
   [ADMIN_ROUTES.boxes]: { title: 'Boxes', subtitle: 'Physical box inventory and QR codes' },
   [ADMIN_ROUTES.wallet]: { title: 'Wallet', subtitle: 'Wallet balances and transactions' },

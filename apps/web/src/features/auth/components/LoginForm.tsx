@@ -2,9 +2,9 @@
 
 import Icon from '@mdi/react';
 import {
+  mdiBike,
   mdiChartBar,
   mdiGoogle,
-  mdiHandshake,
   mdiShieldCheckOutline,
   mdiViewDashboard,
 } from '@mdi/js';
@@ -19,7 +19,7 @@ import styles from './LoginForm.module.css';
 
 const FEATURES = [
   { icon: mdiViewDashboard, label: 'Live\nDashboard' },
-  { icon: mdiHandshake, label: 'Partner\nOps' },
+  { icon: mdiBike, label: 'Rider\nOps' },
   { icon: mdiChartBar, label: 'Business\nAnalytics' },
   { icon: mdiShieldCheckOutline, label: 'Secure\nAccess' },
 ];
@@ -103,7 +103,7 @@ export const LoginForm = () => {
         <div className={styles.heroCopy}>
           <h1 className={styles.headline}>Command the cloud.</h1>
           <p className={styles.subheadline}>
-            Operations, partners, riders — all in one place.
+            Operations, riders, communities — all in one place.
           </p>
         </div>
 

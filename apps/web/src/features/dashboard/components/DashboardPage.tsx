@@ -5,7 +5,6 @@ import {
   mdiBike,
   mdiCash,
   mdiClipboardCheck,
-  mdiHandshake,
   mdiPackageVariant,
   mdiTruckDelivery,
   mdiWallet,
@@ -116,7 +115,6 @@ export const DashboardPage = () => {
         { event: '*', schema: 'public', table: 'wallet_transactions' },
         schedule,
       )
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'partner_orders' }, schedule)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'rider_jobs' }, schedule)
       .subscribe();
 
@@ -219,7 +217,6 @@ export const DashboardPage = () => {
   const overview = data.overview;
   const statusDist = data.statusDist;
   const topCommunities = data.topCommunities;
-  const topPartners = data.topPartners;
   const lowWallet = data.lowWallet;
 
   const orderTrend = calcTrend(
@@ -299,14 +296,6 @@ export const DashboardPage = () => {
           onClick={() => setActiveKpi('activeCustomers')}
         />
         <StatCard
-          label="Active Partners"
-          value={kpis.activePartners}
-          icon={<StatCardIcon path={mdiHandshake} />}
-          iconVariant="purple"
-          actionLabel="View details →"
-          onClick={() => setActiveKpi('activePartners')}
-        />
-        <StatCard
           label="Active Riders"
           value={kpis.activeRiders}
           icon={<StatCardIcon path={mdiBike} />}
@@ -368,20 +357,6 @@ export const DashboardPage = () => {
                 );
               })
             )}
-          </ul>
-        </Card>
-
-        <Card title="Partner Performance" action={{ label: 'View all', href: '/admin/partners' }}>
-          <ul className={styles.list}>
-            {topPartners.map((p) => (
-              <li key={p.id} className={styles.listItem}>
-                <span>{p.name}</span>
-                <div className="flex items-center gap-md">
-                  <span className={styles.listMeta}>{p.count} orders</span>
-                  <span>★ {p.rating.toFixed(1)}</span>
-                </div>
-              </li>
-            ))}
           </ul>
         </Card>
       </div>
